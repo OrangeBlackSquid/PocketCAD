@@ -1,0 +1,2190 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#1e1f22">
+<title>PocketCAD</title>
+<!--
+  PocketCAD — mobile-first parametric CAD in one HTML file.
+  ---------------------------------------------------------
+  IMPORTANT: serve this file over http(s). Opening it via file:// can break
+  IndexedDB persistence in some browsers (especially Samsung Internet).
+  Quick local server:  python3 -m http.server 8080
+
+  Libraries (CDN, loaded lazily where possible):
+    three.js          rendering
+    three-bvh-csg     mesh boolean kernel (lazy-loaded on first boolean)
+    fflate            zip read/write
+    OpenCascade.js    reserved lazy kernel hook (see Kernel.ensureOCC)
+
+  Storage: IndexedDB ("pocketcad"), versioned save format + migrations.
+  Undo/redo is command-based and the serialized stack is persisted.
+-->
+<style>
+:root{
+  --bg:#1e1f22; --panel:#2a2c30; --panel2:#34373c; --text:#e9eaed; --muted:#9aa0a6;
+  --accent:#4c8dff; --accent2:#7aa9ff; --border:#3d4147; --ok:#43c463; --danger:#e05252;
+  --shadow:0 8px 30px rgba(0,0,0,.45); --radius:12px; --tap:48px;
+}
+html[data-theme="light"]{
+  --bg:#ffffff; --panel:#f4f5f7; --panel2:#e9ebef; --text:#1b1c1e; --muted:#5f6368;
+  --accent:#1a6dff; --accent2:#0b57d0; --border:#d7dae0; --ok:#188038; --danger:#c5221f;
+  --shadow:0 8px 30px rgba(0,0,0,.16);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{
+  margin:0;background:var(--bg);color:var(--text);
+  font:15px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  overscroll-behavior:none;overflow:hidden;
+}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+button:active{opacity:.65}
+.hidden{display:none!important}
+.screen{position:fixed;inset:0;display:flex;flex-direction:column;background:var(--bg)}
+/* ---------- projects screen ---------- */
+#projects{padding:calc(14px + env(safe-area-inset-top)) 16px calc(14px + env(safe-area-inset-bottom));overflow:auto}
+#projects h1{font-size:26px;margin:6px 0 2px;letter-spacing:-.5px}
+#projects .sub{color:var(--muted);margin:0 0 18px;font-size:13px}
+.pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+.pcard{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:12px;display:flex;flex-direction:column;gap:8px;min-height:118px}
+.pcard .nm{font-weight:650;font-size:16px;word-break:break-word;flex:1}
+.pcard .meta{color:var(--muted);font-size:11px}
+.pcard .row{display:flex;gap:6px;flex-wrap:wrap}
+.pcard .row button{background:var(--panel2);border-radius:9px;padding:8px 10px;min-height:38px;font-size:13px}
+.pcard .row button.primary{background:var(--accent);color:#fff}
+.prow{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}
+.prow button{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:11px 14px;min-height:44px}
+/* ---------- app layout ---------- */
+#app{display:grid;grid-template-rows:auto 1fr auto;height:100%}
+#topbar{
+  display:flex;align-items:center;gap:4px;padding:calc(4px + env(safe-area-inset-top)) 8px 4px;
+  background:var(--panel);border-bottom:1px solid var(--border);min-height:44px;
+}
+#topbar .icon{min-width:42px;height:42px;border-radius:10px;font-size:19px;display:flex;align-items:center;justify-content:center}
+#topbar .icon:active{background:var(--panel2)}
+#proj-name{flex:1;font-weight:650;font-size:15px;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 4px}
+#save-status{font-size:11px;color:var(--muted);min-width:62px;text-align:right;padding-right:4px}
+#main{position:relative;display:flex;min-height:0;overflow:hidden}
+#viewport{position:relative;flex:1;min-width:0;min-height:0;background:var(--bg);touch-action:none}
+#viewport canvas{display:block;width:100%;height:100%;outline:none}
+#compass{position:absolute;right:10px;top:10px;display:flex;gap:4px;font-size:10px;font-weight:700;pointer-events:none;opacity:.85}
+#compass span{padding:2px 5px;border-radius:5px;background:var(--panel);border:1px solid var(--border)}
+#compass .x{color:#ff6b6b}#compass .y{color:#69db7c}#compass .z{color:#74a7ff}
+#rail{
+  display:none;flex-direction:column;align-items:center;gap:3px;padding:6px 4px;
+  background:var(--panel);border-right:1px solid var(--border);overflow-y:auto;
+}
+#toolbar{
+  display:flex;gap:4px;padding:5px 6px calc(5px + env(safe-area-inset-bottom));
+  background:var(--panel);border-top:1px solid var(--border);overflow-x:auto;overflow-y:hidden;
+  scrollbar-width:none;
+}
+#toolbar::-webkit-scrollbar{display:none}
+.tbtn{
+  flex:0 0 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;
+  min-width:54px;height:54px;border-radius:11px;font-size:18px;color:var(--text);
+}
+.tbtn small{font-size:9.5px;color:var(--muted);max-width:56px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tbtn:active,.tbtn.active{background:var(--panel2)}
+.tbtn.active small{color:var(--accent2)}
+#rail .tbtn{width:46px;min-width:46px;height:46px;font-size:17px}
+#rail .tbtn small{display:none}
+#props{display:none;width:250px;background:var(--panel);border-left:1px solid var(--border);padding:12px;overflow:auto;font-size:13px}
+#props h3{margin:0 0 8px;font-size:14px}
+#props .kv{display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid var(--border);color:var(--muted)}
+#props .kv b{color:var(--text);font-weight:600}
+@media (orientation:landscape) and (min-width:600px){
+  #rail{display:flex}
+  #toolbar{display:none}
+  #props{display:block}
+}
+/* ---------- sheets / modals ---------- */
+#scrim{position:fixed;inset:0;background:rgba(0,0,0,.45);opacity:0;pointer-events:none;transition:opacity .18s;z-index:40}
+#scrim.on{opacity:1;pointer-events:auto}
+.sheet{
+  position:fixed;left:0;right:0;bottom:0;z-index:50;background:var(--panel);
+  border-radius:18px 18px 0 0;box-shadow:var(--shadow);transform:translateY(105%);
+  transition:transform .22s cubic-bezier(.2,.8,.2,1);max-height:86vh;display:flex;flex-direction:column;
+  padding-bottom:env(safe-area-inset-bottom);
+}
+.sheet.on{transform:translateY(0)}
+.sheet header{display:flex;align-items:center;gap:8px;padding:12px 14px 8px;border-bottom:1px solid var(--border)}
+.sheet header h2{font-size:16px;margin:0;flex:1}
+.sheet .body{padding:12px 14px 18px;overflow:auto}
+.sheet .body .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.sheet .body .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.sheet .body button.opt{
+  background:var(--panel2);border:1px solid var(--border);border-radius:11px;
+  padding:13px 8px;min-height:52px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:14px;
+}
+.sheet .body button.opt:active{border-color:var(--accent)}
+.sheet .body label.fld{display:block;margin:10px 0 4px;font-size:12px;color:var(--muted)}
+.sheet .body input[type=text],.sheet .body input[type=number]{
+  width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);
+  border-radius:10px;padding:13px 12px;font:inherit;font-size:16px;
+}
+.sheet .body .primary{background:var(--accent);color:#fff;border-radius:11px;padding:13px;width:100%;margin-top:12px;font-weight:600;min-height:48px}
+.sheet .body .danger{background:var(--danger);color:#fff;border-radius:11px;padding:13px;width:100%;margin-top:8px;font-weight:600}
+.sheet .body .ghost{background:var(--panel2);border:1px solid var(--border);border-radius:11px;padding:12px;width:100%;margin-top:8px}
+.rowline{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--border)}
+.rowline .grow{flex:1}
+.rowline input[type=color]{width:44px;height:38px;border:0;background:none;padding:0}
+.switch{position:relative;width:50px;height:30px;flex:0 0 50px}
+.switch input{opacity:0;width:0;height:0}
+.switch i{position:absolute;inset:0;background:var(--panel2);border:1px solid var(--border);border-radius:99px;transition:.15s}
+.switch i:after{content:"";position:absolute;width:24px;height:24px;left:2px;top:2px;border-radius:50%;background:var(--muted);transition:.15s}
+.switch input:checked+i{background:var(--accent);border-color:var(--accent)}
+.switch input:checked+i:after{transform:translateX(20px);background:#fff}
+/* keypad */
+#keypad .body{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#keypad .k{background:var(--panel2);border-radius:11px;font-size:21px;min-height:54px;display:flex;align-items:center;justify-content:center}
+#keypad .k.ok{background:var(--accent);color:#fff}
+#keypad .val{grid-column:1/-1;background:var(--bg);border:1px solid var(--border);border-radius:11px;padding:12px;font-size:24px;text-align:right;min-height:52px;display:flex;align-items:center;justify-content:flex-end;font-variant-numeric:tabular-nums}
+/* toast */
+#toast{position:fixed;left:50%;bottom:calc(78px + env(safe-area-inset-bottom));transform:translate(-50%,20px);z-index:80;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;width:min(92vw,420px)}
+#toast .t{background:var(--panel2);color:var(--text);border:1px solid var(--border);box-shadow:var(--shadow);padding:11px 15px;border-radius:12px;font-size:13.5px;opacity:0;transform:translateY(10px);transition:.2s;max-width:100%;text-align:center}
+#toast .t.on{opacity:1;transform:none}
+/* help popover */
+#help-pop{position:fixed;z-index:90;max-width:260px;background:var(--panel2);color:var(--text);border:1px solid var(--border);box-shadow:var(--shadow);border-radius:11px;padding:10px 12px;font-size:13px;line-height:1.4;pointer-events:none;opacity:0;transition:opacity .12s}
+#help-pop.on{opacity:1}
+.qmark{display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:50%;background:var(--panel2);border:1px solid var(--border);color:var(--muted);font-size:11px;font-weight:700;margin-left:6px;flex:0 0 auto;vertical-align:middle}
+/* tutorial */
+#tut{position:fixed;inset:0;z-index:70;pointer-events:none;display:none}
+#tut.on{display:block}
+#tut-hole{position:absolute;border-radius:10px;box-shadow:0 0 0 9999px rgba(0,0,0,.6);transition:all .22s;border:2px solid var(--accent);pointer-events:none}
+#tut-card{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(76px + env(safe-area-inset-bottom));width:min(94vw,440px);background:var(--panel);border:1px solid var(--border);border-radius:15px;box-shadow:var(--shadow);padding:13px 14px;pointer-events:auto}
+#tut-card .ch{font-size:11px;color:var(--accent2);font-weight:700;letter-spacing:.04em;text-transform:uppercase;margin-bottom:4px}
+#tut-card p{margin:0 0 10px;font-size:14px;line-height:1.4}
+#tut-card .nav{display:flex;gap:8px}
+#tut-card .nav button{flex:1;background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:11px;min-height:44px;font-size:13.5px}
+#tut-card .nav button.next{background:var(--accent);color:#fff;border-color:var(--accent)}
+#tut-card .hint{font-size:11.5px;color:var(--muted);margin-top:8px}
+</style>
+</head>
+<body>
+
+<!-- ============ PROJECT LIST ============ -->
+<div id="projects" class="screen">
+  <h1>PocketCAD <span style="font-size:12px;color:var(--muted);font-weight:400">parametric, pocket-sized</span></h1>
+  <p class="sub" data-i18n="projects.sub">Your projects live on this device. Autosave is always on.</p>
+  <div class="prow">
+    <button id="btn-new-project" data-help="projects.new">＋ <span data-i18n="projects.new">New project</span></button>
+    <button id="btn-export-all" data-i18n="projects.exportAll">Export all</button>
+    <button id="btn-import-all" data-i18n="projects.importAll">Import all</button>
+    <button id="btn-settings-projects" data-i18n="menu.settings">Settings</button>
+  </div>
+  <div class="pgrid" id="project-grid"></div>
+</div>
+
+<!-- ============ APP ============ -->
+<div id="app" class="screen hidden">
+  <header id="topbar">
+    <button class="icon" id="btn-menu" data-help="menu.open">☰</button>
+    <div id="proj-name">—</div>
+    <button class="icon" id="btn-undo" data-help="undo">↶</button>
+    <button class="icon" id="btn-redo" data-help="redo">↷</button>
+    <button class="icon" id="btn-save" data-help="save">💾</button>
+    <span id="save-status">—</span>
+  </header>
+  <div id="main">
+    <nav id="rail"></nav>
+    <div id="viewport">
+      <canvas id="c"></canvas>
+      <div id="compass"><span class="x">X</span><span class="y">Y</span><span class="z">Z</span></div>
+    </div>
+    <aside id="props"></aside>
+  </div>
+  <nav id="toolbar"></nav>
+</div>
+
+<div id="scrim"></div>
+<div class="sheet" id="sheet"><header><h2 id="sheet-title"></h2><button id="sheet-close">✕</button></header><div class="body" id="sheet-body"></div></div>
+<div id="toast"></div>
+<div id="help-pop"></div>
+<div id="tut"><div id="tut-hole"></div><div id="tut-card"></div></div>
+<input type="file" id="file-input" class="hidden" accept=".stl,.obj,.3mf,.json,.zip,.cadproj.json,application/zip,model/stl,model/3mf">
+<div class="sheet" id="keypad"><header><h2 id="keypad-title"></h2><button id="keypad-close">✕</button></header><div class="body"></div></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.169.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.169.0/examples/jsm/",
+    "fflate": "https://unpkg.com/fflate@0.8.2/esm/browser.js",
+    "three-mesh-bvh": "https://unpkg.com/three-mesh-bvh@0.9.2/build/index.module.js",
+    "three-bvh-csg": "https://unpkg.com/three-bvh-csg@0.0.18/build/index.module.js"
+  }
+}
+</script>
+<script type="module">
+/* =====================================================================
+   PocketCAD — single-file implementation
+   ===================================================================== */
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
+import { STLExporter } from 'three/addons/exporters/STLExporter.js';
+import { OBJExporter } from 'three/addons/exporters/OBJExporter.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
+
+/* ---------------------------------- utils --------------------------------- */
+const $  = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Math.random().toString(36).slice(2) + Date.now().toString(36));
+const clone = o => JSON.parse(JSON.stringify(o));
+const IDENT = new THREE.Matrix4().toArray();
+const fmt = n => (Math.round(n * 100) / 100).toFixed(2).replace(/\.?0+$/, '') || '0';
+
+function toast(msg, ms = 3200) {
+  const box = $('#toast');
+  const t = document.createElement('div');
+  t.className = 't'; t.textContent = msg; box.appendChild(t);
+  requestAnimationFrame(() => t.classList.add('on'));
+  setTimeout(() => { t.classList.remove('on'); setTimeout(() => t.remove(), 250); }, ms);
+}
+function haptic(ms = 10) { if (state.settings.haptics && navigator.vibrate) { try { navigator.vibrate(ms); } catch (e) {} } }
+
+/* ---------------------------------- i18n ---------------------------------- */
+const I18N = {
+  en: {
+    'projects.sub': 'Your projects live on this device. Autosave is always on.',
+    'projects.new': 'New project', 'projects.open': 'Open', 'projects.rename': 'Rename',
+    'projects.dup': 'Duplicate', 'projects.del': 'Delete', 'projects.exportAll': 'Export all',
+    'projects.importAll': 'Import all', 'projects.empty': 'No projects yet. Make one!',
+    'projects.name': 'Project name', 'projects.delConfirm': 'Delete this project and its history?',
+    'menu.open': 'Menu', 'menu.settings': 'Settings', 'menu.export': 'Export', 'menu.import': 'Import',
+    'menu.features': 'Feature tree', 'menu.help': 'Help & tutorial', 'menu.shortcuts': 'Keyboard shortcuts',
+    'menu.projects': 'All projects', 'menu.about': 'About PocketCAD',
+    'undo': 'Undo', 'redo': 'Redo', 'save': 'Save now',
+    'tool.add': 'Add', 'tool.sketch': 'Sketch', 'tool.extrude': 'Extrude', 'tool.boolean': 'Boolean',
+    'tool.move': 'Move', 'tool.rotate': 'Rotate', 'tool.scale': 'Scale', 'tool.color': 'Color',
+    'tool.measure': 'Measure', 'tool.select': 'Select', 'tool.revolve': 'Revolve',
+    'add.title': 'Add a primitive', 'add.box': 'Box', 'add.cylinder': 'Cylinder', 'add.sphere': 'Sphere',
+    'add.cone': 'Cone', 'add.torus': 'Torus', 'add.wedge': 'Wedge',
+    'sketch.plane': 'Pick a plane to sketch on', 'sketch.xy': 'XY · Top', 'sketch.xz': 'XZ · Front',
+    'sketch.yz': 'YZ · Right', 'sketch.face': 'Pick a face…', 'sketch.pickFace': 'Tap a flat face on a body.',
+    'sketch.line': 'Line', 'sketch.rect': 'Rectangle', 'sketch.circle': 'Circle', 'sketch.finish': 'Finish sketch',
+    'sketch.cancel': 'Cancel sketch', 'sketch.editDim': 'Dimension',
+    'extrude.title': 'Extrude', 'extrude.dist': 'Distance (mm)', 'extrude.noSketch': 'Draw a sketch first.',
+    'extrude.pick': 'Pick a sketch', 'extrude.apply': 'Extrude',
+    'bool.title': 'Boolean', 'bool.union': 'Union', 'bool.subtract': 'Subtract', 'bool.intersect': 'Intersect',
+    'bool.pickA': 'Tap the first body', 'bool.pickB': 'Tap the second body',
+    'color.title': 'Body color', 'measure.title': 'Measure', 'measure.pick': 'Tap two points on bodies',
+    'measure.dist': 'Distance',
+    'export.title': 'Export', 'export.format': 'Format', 'export.history': 'Export history (zip)',
+    'export.do': 'Download', 'import.title': 'Import', 'import.pick': 'Pick a file',
+    'import.foreign': 'This is a foreign mesh. You can move, scale and combine it, but not edit its shape parametrically.',
+    'settings.title': 'Settings', 'settings.lang': 'Language', 'settings.theme': 'Theme',
+    'settings.haptics': 'Haptics', 'settings.storage': 'Storage', 'settings.usage': 'Used',
+    'settings.cleanup': 'Clear old history', 'settings.tutorial': 'Tutorial',
+    'settings.replay': 'Replay tutorial', 'settings.shortcuts': 'Shortcuts',
+    'theme.dark': 'Dark', 'theme.light': 'Light',
+    'tutorial.title': 'Learn PocketCAD', 'tutorial.short': 'Short walkthrough',
+    'tutorial.full': 'Full explanation', 'tutorial.skip': 'Skip', 'tutorial.next': 'Next',
+    'tutorial.done': 'Nice! Chapter done.', 'tutorial.chapter': 'Chapter',
+    'tutorial.firstRun': 'First time here? Want a guided tour?',
+    'tutorial.normal': 'No thanks, just let me build',
+    'common.ok': 'OK', 'common.cancel': 'Cancel', 'common.delete': 'Delete', 'common.close': 'Close',
+    'common.none': 'Nothing selected', 'common.body': 'Body', 'common.feature': 'Feature',
+    'saved': 'Saved ✓', 'saving': 'Saving…', 'savedNever': '—',
+    'storage.full': 'Storage full – oldest undo steps were deleted.',
+    'storage.blocked': 'Storage is completely full. Clean up to continue.',
+    'toast.deleted': 'Deleted. Undo brings it back.',
+    'toast.copied': 'Copied',
+    'help.default': 'Hold a ? icon for a plain-language explanation.',
+  },
+  de: {
+    'projects.sub': 'Deine Projekte liegen auf diesem Gerät. Autosave ist immer an.',
+    'projects.new': 'Neues Projekt', 'projects.open': 'Öffnen', 'projects.rename': 'Umbenennen',
+    'projects.dup': 'Duplizieren', 'projects.del': 'Löschen', 'projects.exportAll': 'Alles exportieren',
+    'projects.importAll': 'Alles importieren', 'projects.empty': 'Noch keine Projekte. Leg eins an!',
+    'projects.name': 'Projektname', 'projects.delConfirm': 'Dieses Projekt mit Verlauf löschen?',
+    'menu.open': 'Menü', 'menu.settings': 'Einstellungen', 'menu.export': 'Exportieren', 'menu.import': 'Importieren',
+    'menu.features': 'Feature-Baum', 'menu.help': 'Hilfe & Tutorial', 'menu.shortcuts': 'Tastenkürzel',
+    'menu.projects': 'Alle Projekte', 'menu.about': 'Über PocketCAD',
+    'undo': 'Rückgängig', 'redo': 'Wiederholen', 'save': 'Jetzt speichern',
+    'tool.add': 'Hinzufügen', 'tool.sketch': 'Sketch', 'tool.extrude': 'Extrude', 'tool.boolean': 'Boolean',
+    'tool.move': 'Bewegen', 'tool.rotate': 'Drehen', 'tool.scale': 'Skalieren', 'tool.color': 'Farbe',
+    'tool.measure': 'Messen', 'tool.select': 'Auswählen', 'tool.revolve': 'Revolve',
+    'add.title': 'Primitive hinzufügen', 'add.box': 'Box', 'add.cylinder': 'Zylinder', 'add.sphere': 'Kugel',
+    'add.cone': 'Kegel', 'add.torus': 'Torus', 'add.wedge': 'Keil',
+    'sketch.plane': 'Wähle eine Ebene aus, auf der du skizzieren willst', 'sketch.xy': 'XY · Oben',
+    'sketch.xz': 'XZ · Vorne', 'sketch.yz': 'YZ · Rechts', 'sketch.face': 'Fläche wählen…',
+    'sketch.pickFace': 'Tippe auf eine flache Fläche eines Körpers.',
+    'sketch.line': 'Linie', 'sketch.rect': 'Rechteck', 'sketch.circle': 'Kreis', 'sketch.finish': 'Sketch beenden',
+    'sketch.cancel': 'Sketch abbrechen', 'sketch.editDim': 'Maß',
+    'extrude.title': 'Extrude', 'extrude.dist': 'Tiefe (mm)', 'extrude.noSketch': 'Zeichne zuerst einen Sketch.',
+    'extrude.pick': 'Wähle einen Sketch', 'extrude.apply': 'Extrudieren',
+    'bool.title': 'Boolean', 'bool.union': 'Vereinigen', 'bool.subtract': 'Abziehen', 'bool.intersect': 'Schnitt',
+    'bool.pickA': 'Tippe den ersten Körper', 'bool.pickB': 'Tippe den zweiten Körper',
+    'color.title': 'Körperfarbe', 'measure.title': 'Messen', 'measure.pick': 'Tippe zwei Punkte auf Körpern',
+    'measure.dist': 'Abstand',
+    'export.title': 'Exportieren', 'export.format': 'Format', 'export.history': 'Verlauf exportieren (zip)',
+    'export.do': 'Herunterladen', 'import.title': 'Importieren', 'import.pick': 'Datei wählen',
+    'import.foreign': 'Das ist ein Fremd-Mesh. Du kannst es bewegen, skalieren und kombinieren, aber seine Form nicht parametrisch bearbeiten.',
+    'settings.title': 'Einstellungen', 'settings.lang': 'Sprache', 'settings.theme': 'Theme',
+    'settings.haptics': 'Haptik', 'settings.storage': 'Speicher', 'settings.usage': 'Belegt',
+    'settings.cleanup': 'Alten Verlauf löschen', 'settings.tutorial': 'Tutorial',
+    'settings.replay': 'Tutorial wiederholen', 'settings.shortcuts': 'Tastenkürzel',
+    'theme.dark': 'Dunkel', 'theme.light': 'Hell',
+    'tutorial.title': 'PocketCAD lernen', 'tutorial.short': 'Kurzer Rundgang',
+    'tutorial.full': 'Ausführliche Erklärung', 'tutorial.skip': 'Überspringen', 'tutorial.next': 'Weiter',
+    'tutorial.done': 'Super! Kapitel geschafft.', 'tutorial.chapter': 'Kapitel',
+    'tutorial.firstRun': 'Zum ersten Mal hier? Lust auf eine kurze Tour?',
+    'tutorial.normal': 'Nein danke, ich baue einfach los',
+    'common.ok': 'OK', 'common.cancel': 'Abbrechen', 'common.delete': 'Löschen', 'common.close': 'Schließen',
+    'common.none': 'Nichts ausgewählt', 'common.body': 'Körper', 'common.feature': 'Feature',
+    'saved': 'Gespeichert ✓', 'saving': 'Speichere…', 'savedNever': '—',
+    'storage.full': 'Speicher voll – älteste Undo-Schritte wurden gelöscht.',
+    'storage.blocked': 'Speicher ist komplett voll. Räum auf, um weiterzumachen.',
+    'toast.deleted': 'Gelöscht. Undo holt es zurück.',
+    'toast.copied': 'Kopiert',
+    'help.default': 'Halte ein ?-Symbol gedrückt für eine einfache Erklärung.',
+  }
+};
+let lang = 'en';
+const t = k => (I18N[lang] && I18N[lang][k]) || I18N.en[k] || k;
+function applyLang() {
+  document.documentElement.lang = lang;
+  $$('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
+}
+
+/* ----------------------------------- db ----------------------------------- */
+let db;
+function openDB() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('pocketcad', 1);
+    r.onupgradeneeded = () => {
+      const d = r.result;
+      if (!d.objectStoreNames.contains('projects')) d.createObjectStore('projects', { keyPath: 'id' });
+      if (!d.objectStoreNames.contains('meta')) d.createObjectStore('meta', { keyPath: 'k' });
+    };
+    r.onsuccess = () => { db = r.result; res(db); };
+    r.onerror = () => rej(r.error);
+  });
+}
+const store = (n, m = 'readonly') => db.transaction(n, m).objectStore(n);
+const req = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const dbAll = () => req(store('projects').getAll());
+const dbGet = id => req(store('projects').get(id));
+const dbPut = p => req(store('projects').put(p));
+const dbDel = id => req(store('projects').delete(id));
+const metaGet = k => req(store('meta').get(k));
+const metaPut = (k, v) => req(store('meta').put({ k, v }));
+
+/* --------------------------------- state ---------------------------------- */
+const state = {
+  settings: { lang: 'en', theme: 'dark', haptics: true, tutorialChosen: false, tutorialDone: [], tutorialMode: null, tutorialStep: 0, tutorialChapter: 0, importNoticeShown: false },
+  project: null,
+  bodies: new Map(),
+  selection: null,
+  pickStack: [],
+  tool: 'select',
+  sketchMode: false,
+  sketchFeature: null,
+  sketchTool: 'rect',
+  pendingPlanePick: false,
+  measurePts: [],
+  busy: false,
+  statusTimer: null,
+  undoTrimmed: false,
+};
+
+/* -------------------------------- commands -------------------------------- */
+class Cmd {
+  constructor(type, data) { this.type = type; this.data = data; }
+  serialize() { return { type: this.type, data: this.data }; }
+}
+const Registry = {
+  AddFeature: class {
+    constructor(d) { this.d = d; }
+    async do() { state.project.features.push(this.d.feature); await rebuild(); }
+    async undo() { state.project.features = state.project.features.filter(f => f.id !== this.d.feature.id); await rebuild(); }
+  },
+  RemoveFeature: class {
+    constructor(d) { this.d = d; }
+    async do() { state.project.features = state.project.features.filter(f => f.id !== this.d.feature.id); await rebuild(); }
+    async undo() { const i = this.d.index ?? state.project.features.length; state.project.features.splice(i, 0, this.d.feature); await rebuild(); }
+  },
+  UpdateFeature: class {
+    constructor(d) { this.d = d; }
+    async do() { const f = state.project.features.find(x => x.id === this.d.id); if (f) deepAssign(f, this.d.after); await rebuild(); }
+    async undo() { const f = state.project.features.find(x => x.id === this.d.id); if (f) deepAssign(f, this.d.before); await rebuild(); }
+  },
+  SetColor: class {
+    constructor(d) { this.d = d; }
+    async do() { setBodyColor(this.d.bodyId, this.d.color); await rebuild(); }
+    async undo() { setBodyColor(this.d.bodyId, this.d.prev); await rebuild(); }
+  },
+  TransformBody: class {
+    constructor(d) { this.d = d; }
+    async do() { setBodyMatrix(this.d.bodyId, this.d.after); await rebuild(); }
+    async undo() { setBodyMatrix(this.d.bodyId, this.d.before); await rebuild(); }
+  },
+};
+function deepAssign(target, patch) {
+  for (const k in patch) {
+    if (patch[k] && typeof patch[k] === 'object' && !Array.isArray(patch[k]) && target[k] && typeof target[k] === 'object') deepAssign(target[k], patch[k]);
+    else target[k] = clone(patch[k]);
+  }
+}
+function setBodyColor(bodyId, color) {
+  const f = state.project.features.find(x => x.type === 'color' && x.params.bodyId === bodyId);
+  if (f) { f.params.color = color; f.color = color; }
+  else state.project.features.push({ id: uid(), type: 'color', name: 'Color', params: { bodyId, color }, color });
+}
+function setBodyMatrix(bodyId, matrix) {
+  const f = state.project.features.find(x => x.type === 'transform' && x.params.bodyId === bodyId);
+  if (f) f.params.matrix = matrix;
+  else state.project.features.push({ id: uid(), type: 'transform', name: 'Transform', params: { bodyId, matrix } });
+}
+
+async function runCmd(type, data) {
+  const cmd = new Registry[type](data);
+  await cmd.do();
+  state.project.history.undo.push(cmd.serialize());
+  state.project.history.redo = [];
+  state.undoTrimmed = false;
+  touchProject();
+  autosave();
+  refreshChrome();
+  tutorialAfterAction(type, data);
+}
+async function undo() {
+  const s = state.project.history.undo.pop();
+  if (!s) return;
+  await new Registry[s.type](s.data).undo();
+  state.project.history.redo.push(s);
+  touchProject(); autosave(); refreshChrome();
+  haptic(8);
+}
+async function redo() {
+  const s = state.project.history.redo.pop();
+  if (!s) return;
+  await new Registry[s.type](s.data).do();
+  state.project.history.undo.push(s);
+  touchProject(); autosave(); refreshChrome();
+  haptic(8);
+}
+function touchProject() { if (state.project) state.project.updatedAt = Date.now(); }
+
+/* ------------------------------- geometry --------------------------------- */
+function primitiveGeometry(p) {
+  const s = p.shape;
+  let g;
+  if (s === 'box') g = new THREE.BoxGeometry(p.w, p.h, p.d);
+  else if (s === 'cylinder') g = new THREE.CylinderGeometry(p.r, p.r, p.h, p.seg || 36);
+  else if (s === 'sphere') g = new THREE.SphereGeometry(p.r, 32, 18);
+  else if (s === 'cone') g = new THREE.ConeGeometry(p.r, p.h, 36);
+  else if (s === 'torus') g = new THREE.TorusGeometry(p.r, p.tube, 18, 48);
+  else if (s === 'wedge') g = wedgeGeometry(p.w, p.h, p.d);
+  else g = new THREE.BoxGeometry(10, 10, 10);
+  g.computeVertexNormals();
+  return g;
+}
+function wedgeGeometry(w, h, d) {
+  const hw = w / 2, hh = h / 2, hd = d / 2;
+  const v = [
+    -hw, -hh, -hd, hw, -hh, -hd, hw, -hh, hd, -hw, -hh, hd, // bottom
+    -hw, hh, -hd, -hw, hh, hd, // top edge (no full top)
+  ];
+  const idx = [
+    0,1,2, 0,2,3,          // bottom
+    0,4,5, 0,5,3,          // back-ish
+    1,2,5, 1,5,4,          // slope
+    0,1,4,                 // left tri
+    3,5,2                  // right tri
+  ];
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+function planeBasis(normal) {
+  const z = normal.clone().normalize();
+  const up = Math.abs(z.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+  const x = new THREE.Vector3().crossVectors(up, z).normalize();
+  const y = new THREE.Vector3().crossVectors(z, x).normalize();
+  return { x, y, z };
+}
+function basePlane(kind) {
+  if (kind === 'xy') return { normal: [0, 0, 1], origin: [0, 0, 0] };
+  if (kind === 'xz') return { normal: [0, 1, 0], origin: [0, 0, 0] };
+  return { normal: [1, 0, 0], origin: [0, 0, 0] };
+}
+function planeMatrix(plane) {
+  const n = new THREE.Vector3().fromArray(plane.normal);
+  const b = planeBasis(n);
+  const o = new THREE.Vector3().fromArray(plane.origin);
+  return new THREE.Matrix4().makeBasis(b.x, b.y, b.z).setPosition(o).toArray();
+}
+function extrudeGeometry(params, distance) {
+  const shapes = sketchShapes(params.entities);
+  if (!shapes.length) return new THREE.BoxGeometry(0.01, 0.01, 0.01);
+  const geos = shapes.map(shape => new THREE.ExtrudeGeometry(shape, { depth: distance, bevelEnabled: false, curveSegments: 24 }));
+  return mergeGeometries(geos);
+}
+function revolveGeometry(params, angleDeg) {
+  const ents = params.entities || [];
+  const pts = [];
+  for (const e of ents) {
+    if (e.type === 'line') { pts.push(new THREE.Vector2(e.x1, e.y1)); pts.push(new THREE.Vector2(e.x2, e.y2)); }
+    if (e.type === 'rect') { pts.push(new THREE.Vector2(e.x, e.y)); pts.push(new THREE.Vector2(e.x + e.w, e.y)); pts.push(new THREE.Vector2(e.x + e.w, e.y + e.h)); pts.push(new THREE.Vector2(e.x, e.y + e.h)); }
+  }
+  if (pts.length < 2) return new THREE.BoxGeometry(0.01, 0.01, 0.01);
+  return new THREE.LatheGeometry(pts, 48, 0, (angleDeg || 360) * Math.PI / 180);
+}
+function sketchShapes(entities) {
+  const out = [];
+  for (const e of entities) {
+    if (e.type === 'rect') {
+      const s = new THREE.Shape();
+      s.moveTo(e.x, e.y); s.lineTo(e.x + e.w, e.y); s.lineTo(e.x + e.w, e.y + e.h); s.lineTo(e.x, e.y + e.h); s.closePath();
+      out.push(s);
+    } else if (e.type === 'circle') {
+      const s = new THREE.Shape();
+      s.absarc(e.cx, e.cy, e.r, 0, Math.PI * 2, false);
+      out.push(s);
+    }
+  }
+  // closed line loops
+  const lines = entities.filter(e => e.type === 'line');
+  if (lines.length >= 3) {
+    const chain = [lines[0]];
+    const used = new Set([lines[0].id]);
+    let end = { x: lines[0].x2, y: lines[0].y2 };
+    let guard = 0;
+    while (guard++ < lines.length) {
+      const next = lines.find(l => !used.has(l.id) && (Math.hypot(l.x1 - end.x, l.y1 - end.y) < 0.01 || Math.hypot(l.x2 - end.x, l.y2 - end.y) < 0.01));
+      if (!next) break;
+      used.add(next.id); chain.push(next);
+      end = Math.hypot(next.x2 - end.x, next.y2 - end.y) < 0.01 ? { x: next.x1, y: next.y1 } : { x: next.x2, y: next.y2 };
+    }
+    if (chain.length >= 3 && Math.hypot(end.x - chain[0].x1, end.y - chain[0].y1) < 0.01) {
+      const s = new THREE.Shape();
+      s.moveTo(chain[0].x1, chain[0].y1);
+      for (const l of chain.slice(1)) s.lineTo(l.x1, l.y1);
+      s.closePath();
+      out.push(s);
+    }
+  }
+  return out;
+}
+function mergeGeometries(geos) {
+  if (geos.length === 1) return geos[0];
+  let total = 0; geos.forEach(g => total += g.attributes.position.count);
+  const pos = new Float32Array(total * 3), nor = new Float32Array(total * 3);
+  let off = 0;
+  for (const g of geos) {
+    const gg = g.index ? g.toNonIndexed() : g;
+    pos.set(gg.attributes.position.array, off * 3);
+    if (gg.attributes.normal) nor.set(gg.attributes.normal.array, off * 3);
+    off += gg.attributes.position.count;
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  return out;
+}
+
+/* --------------------------------- CSG ------------------------------------ */
+let csgModule = null;
+async function ensureCSG() {
+  if (!csgModule) {
+    const url = 'https://unpkg.com/three-bvh-csg@0.0.18/build/index.module.js';
+    csgModule = await import(url);
+  }
+  return csgModule;
+}
+function prepGeo(geo) {
+  const g = geo.clone();
+  if (!g.attributes.normal) g.computeVertexNormals();
+  if (!g.attributes.uv) {
+    const n = g.attributes.position.count;
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(n * 2), 2));
+  }
+  g.clearGroups();
+  return g;
+}
+async function csgOp(op, geoA, geoB) {
+  const m = await ensureCSG();
+  const { Brush, Evaluator, ADDITION, SUBTRACTION, INTERSECTION } = m;
+  const a = new Brush(prepGeo(geoA), new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.DoubleSide }));
+  const b = new Brush(prepGeo(geoB), new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.DoubleSide }));
+  a.updateMatrixWorld(true); b.updateMatrixWorld(true);
+  const ev = new Evaluator();
+  ev.useGroups = false;
+  ev.attributes = ['position', 'normal'];
+  const result = ev.evaluate(a, b, op === 'union' ? ADDITION : op === 'intersect' ? INTERSECTION : SUBTRACTION);
+  const g = result.geometry;
+  g.computeVertexNormals();
+  return g;
+}
+
+/* ------------------------------- rebuild ---------------------------------- */
+async function rebuild() {
+  const bodies = new Map();
+  for (const f of state.project.features) {
+    try { await applyFeature(f, bodies); } catch (err) { console.warn('feature failed', f.type, err); }
+  }
+  state.bodies = bodies;
+  renderBodies();
+  renderProps();
+  if (state.selection && !bodies.has(state.selection)) state.selection = null;
+}
+async function applyFeature(f, bodies) {
+  switch (f.type) {
+    case 'primitive': {
+      let g = primitiveGeometry(f.params);
+      if (f.params.fillet > 0 && f.params.shape === 'box') g = new RoundedBoxGeometry(f.params.w, f.params.h, f.params.d, 3, f.params.fillet);
+      bodies.set(f.id, { id: f.id, name: f.name || f.params.shape, color: f.color || '#8899aa', geometry: g, matrix: f.matrix || IDENT });
+      break;
+    }
+    case 'import': {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(f.params.positions, 3));
+      if (f.params.index && f.params.index.length) g.setIndex(f.params.index);
+      g.computeVertexNormals();
+      bodies.set(f.id, { id: f.id, name: f.name || 'Imported', color: f.color || '#b0b0be', geometry: g, matrix: f.matrix || IDENT });
+      break;
+    }
+    case 'extrude': {
+      const sk = state.project.features.find(x => x.id === f.params.sketchId);
+      if (!sk) break;
+      const g = extrudeGeometry(sk.params, f.params.distance);
+      bodies.set(f.id, { id: f.id, name: f.name || 'Extrude', color: f.color || '#8899aa', geometry: g, matrix: sk.params.planeMatrix });
+      break;
+    }
+    case 'revolve': {
+      const sk = state.project.features.find(x => x.id === f.params.sketchId);
+      if (!sk) break;
+      const g = revolveGeometry(sk.params, f.params.angle || 360);
+      bodies.set(f.id, { id: f.id, name: 'Revolve', color: f.color || '#8899aa', geometry: g, matrix: sk.params.planeMatrix });
+      break;
+    }
+    case 'boolean': {
+      const a = bodies.get(f.params.a), b = bodies.get(f.params.b);
+      if (!a || !b) break;
+      const ga = a.geometry.clone().applyMatrix4(new THREE.Matrix4().fromArray(a.matrix));
+      const gb = b.geometry.clone().applyMatrix4(new THREE.Matrix4().fromArray(b.matrix));
+      const res = await csgOp(f.params.op, ga, gb);
+      bodies.delete(f.params.a); bodies.delete(f.params.b);
+      bodies.set(f.id, { id: f.id, name: 'Boolean', color: a.color, geometry: res, matrix: IDENT });
+      break;
+    }
+    case 'transform': {
+      const b = bodies.get(f.params.bodyId);
+      if (b) b.matrix = f.params.matrix;
+      break;
+    }
+    case 'color': {
+      const b = bodies.get(f.params.bodyId);
+      if (b) b.color = f.params.color;
+      break;
+    }
+    case 'mirror': {
+      const src = bodies.get(f.params.bodyId);
+      if (!src) break;
+      const g = src.geometry.clone();
+      const m = new THREE.Matrix4().fromArray(src.matrix);
+      const mirror = new THREE.Matrix4().makeScale(-1, 1, 1);
+      const finalM = new THREE.Matrix4().multiplyMatrices(mirror, m);
+      g.applyMatrix4(finalM);
+      const merged = new THREE.BufferGeometry();
+      merged.setAttribute('position', g.attributes.position.clone());
+      if (g.attributes.normal) merged.setAttribute('normal', g.attributes.normal.clone());
+      bodies.set(f.id, { id: f.id, name: 'Mirror', color: src.color, geometry: merged, matrix: IDENT });
+      break;
+    }
+    case 'pattern': {
+      const src = bodies.get(f.params.bodyId);
+      if (!src) break;
+      const count = clamp(f.params.count | 0, 1, 30);
+      const dx = f.params.dx || 0, dy = f.params.dy || 0, dz = f.params.dz || 0;
+      for (let i = 1; i < count; i++) {
+        const g = src.geometry.clone();
+        const base = new THREE.Matrix4().fromArray(src.matrix);
+        const off = new THREE.Matrix4().makeTranslation(dx * i, dy * i, dz * i);
+        const finalM = new THREE.Matrix4().multiplyMatrices(off, base);
+        g.applyMatrix4(finalM);
+        bodies.set(`${f.id}_${i}`, { id: `${f.id}_${i}`, name: 'Pattern ' + i, color: src.color, geometry: g, matrix: IDENT });
+      }
+      break;
+    }
+    case 'fillet': {
+      const b = bodies.get(f.params.bodyId);
+      if (!b) break;
+      const prim = state.project.features.find(x => x.id === f.params.bodyId);
+      if (prim && prim.type === 'primitive' && prim.params.shape === 'box') {
+        const p = prim.params;
+        b.geometry = new RoundedBoxGeometry(p.w, p.h, p.d, 3, f.params.radius || 2);
+      }
+      break;
+    }
+    case 'chamfer': {
+      // approximation: no-op on mesh kernel; kept in tree for future OCCT kernel
+      break;
+    }
+    case 'sketch': break;
+  }
+}
+
+/* -------------------------------- three ----------------------------------- */
+let renderer, scene, camera, orthoCamera, controls, raycaster, bodyGroup, sketchGroup, grid, axes, transform, usingOrtho = false;
+const canvas = $('#c');
+
+function initThree() {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x1e1f22);
+
+  camera = new THREE.PerspectiveCamera(50, 1, 0.1, 4000);
+  camera.position.set(110, 90, 130);
+  orthoCamera = new THREE.OrthographicCamera(-100, 100, 100, -100, -2000, 4000);
+  orthoCamera.position.copy(camera.position);
+
+  raycaster = new THREE.Raycaster();
+  bodyGroup = new THREE.Group();
+  sketchGroup = new THREE.Group();
+  scene.add(bodyGroup, sketchGroup);
+
+  grid = new THREE.GridHelper(400, 400, 0x4a4f57, 0x33373d);
+  grid.position.y = 0;
+  scene.add(grid);
+  axes = new THREE.AxesHelper(30);
+  axes.position.y = 0.02;
+  scene.add(axes);
+
+  const hemi = new THREE.HemisphereLight(0xffffff, 0x2a2c30, 1.15);
+  const dir = new THREE.DirectionalLight(0xffffff, 1.7);
+  dir.position.set(120, 220, 90);
+  const dir2 = new THREE.DirectionalLight(0xffffff, 0.45);
+  dir2.position.set(-140, -80, -120);
+  scene.add(hemi, dir, dir2);
+
+  setupControls();
+  transform = new TransformControls(camera, renderer.domElement);
+  transform.setSize(0.9);
+  transform.addEventListener('dragging-changed', e => {
+    controls.enabled = !e.value;
+    if (e.value) transform._start = transform.object.matrix.clone();
+    else commitTransform();
+  });
+  const helper = transform.getHelper ? transform.getHelper() : transform;
+  scene.add(helper);
+
+  addEventListener('resize', resize);
+  resize();
+  renderer.setAnimationLoop(tick);
+  applyThemeToScene();
+}
+function setupControls() {
+  const cam = usingOrtho ? orthoCamera : camera;
+  if (controls) controls.dispose();
+  controls = new OrbitControls(cam, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.12;
+  controls.screenSpacePanning = true;
+  controls.minDistance = 5;
+  controls.maxDistance = 1500;
+  controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+  controls.target.set(0, 0, 0);
+  controls.addEventListener('change', () => {
+    if (state.tutorialWait === 'orbit') tutorialCompleteWait();
+    scheduleSave();
+  });
+  if (transform) transform.camera = cam;
+}
+function resize() {
+  const vp = $('#viewport');
+  const w = vp.clientWidth || 1, h = vp.clientHeight || 1;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+  const aspect = w / h;
+  orthoCamera.left = -80 * aspect; orthoCamera.right = 80 * aspect;
+  orthoCamera.top = 80; orthoCamera.bottom = -80; orthoCamera.updateProjectionMatrix();
+}
+function tick() {
+  controls.update();
+  renderer.render(scene, usingOrtho ? orthoCamera : camera);
+}
+function applyThemeToScene() {
+  if (!scene) return;
+  const light = state.settings.theme === 'light';
+  scene.background = new THREE.Color(light ? 0xffffff : 0x1e1f22);
+  grid.material.opacity = 1;
+  grid.material.transparent = true;
+  grid.material.color = new THREE.Color(light ? 0xdfe3e8 : 0x4a4f57);
+  renderer.render(scene, usingOrtho ? orthoCamera : camera);
+}
+
+/* ------------------------------ rendering --------------------------------- */
+const matCache = new Map();
+function bodyMaterial(color, selected) {
+  return new THREE.MeshStandardMaterial({
+    color: new THREE.Color(color || '#8899aa'),
+    metalness: 0.08, roughness: 0.62,
+    emissive: selected ? new THREE.Color(0x2b5cff) : new THREE.Color(0x000000),
+    emissiveIntensity: selected ? 0.35 : 0,
+  });
+}
+function renderBodies() {
+  while (bodyGroup.children.length) {
+    const m = bodyGroup.children.pop();
+    m.geometry?.dispose?.();
+    m.material?.dispose?.();
+  }
+  for (const b of state.bodies.values()) {
+    const mesh = new THREE.Mesh(b.geometry, bodyMaterial(b.color, state.selection === b.id));
+    mesh.matrixAutoUpdate = false;
+    mesh.matrix.fromArray(b.matrix || IDENT);
+    mesh.matrixWorldNeedsUpdate = true;
+    mesh.userData.bodyId = b.id;
+    bodyGroup.add(mesh);
+  }
+  updateGizmo();
+  renderProps();
+}
+function updateGizmo() {
+  if (!transform) return;
+  const mesh = state.selection ? bodyGroup.children.find(m => m.userData.bodyId === state.selection) : null;
+  if (mesh && state.tool !== 'select') {
+    transform.attach(mesh);
+    transform.setMode(state.tool === 'rotate' ? 'rotate' : state.tool === 'scale' ? 'scale' : 'translate');
+    transform.visible = true;
+  } else {
+    transform.detach(); transform.visible = false;
+  }
+  transform.getHelper && transform.getHelper().updateMatrixWorld();
+}
+async function commitTransform() {
+  if (!transform.object) return;
+  const mesh = transform.object;
+  const id = mesh.userData.bodyId;
+  const after = mesh.matrix.toArray();
+  const before = transform._start ? transform._start.toArray() : IDENT;
+  transform.detach(); transform.visible = false;
+  if (JSON.stringify(after) === JSON.stringify(before)) return;
+  // Reset visual and commit as a feature
+  await runCmd('TransformBody', { bodyId: id, before, after });
+}
+
+/* ------------------------------- selection -------------------------------- */
+function pickAt(clientX, clientY) {
+  const r = canvas.getBoundingClientRect();
+  const ndc = new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, usingOrtho ? orthoCamera : camera);
+  const hits = raycaster.intersectObjects([...bodyGroup.children, ...sketchGroup.children], true);
+  return hits[0] || null;
+}
+function handleTap(clientX, clientY) {
+  haptic(8);
+  if (state.pendingPlanePick) {
+    const hit = pickAt(clientX, clientY);
+    if (hit && hit.face) { beginSketchOnFace(hit); return; }
+    toast(t('sketch.pickFace')); return;
+  }
+  if (state.sketchMode) { drawTap(clientX, clientY); return; }
+  if (state.tool === 'boolean') { handleBooleanPick(clientX, clientY); return; }
+  if (state.tool === 'measure') { handleMeasurePick(clientX, clientY); return; }
+
+  const hit = pickAt(clientX, clientY);
+  if (hit && hit.object.userData.dim) { openDimension(hit.object.userData.dim); return; }
+  if (hit && hit.object.userData.bodyId) {
+    state.selection = hit.object.userData.bodyId;
+    state.pickStack = [state.selection];
+    renderBodies();
+    openPropsSheet(state.selection);
+  } else {
+    state.selection = null; renderBodies(); closeSheet();
+  }
+  tutorialAfterAction('tapBody', {});
+}
+
+/* ------------------------------- sketch ----------------------------------- */
+function startSketch(planeKind) {
+  const plane = basePlane(planeKind);
+  const feature = {
+    id: uid(), type: 'sketch', name: 'Sketch',
+    params: { plane, planeMatrix: planeMatrix(plane), entities: [] },
+  };
+  state.sketchFeature = feature;
+  state.sketchMode = true;
+  state.sketchTool = 'rect';
+  runCmd('AddFeature', { feature }).then(() => enterSketchUI());
+}
+function beginSketchOnFace(hit) {
+  state.pendingPlanePick = false;
+  const mesh = hit.object;
+  const normal = hit.face.normal.clone().applyMatrix4(new THREE.Matrix4().extractRotation(mesh.matrixWorld)).normalize();
+  const point = hit.point.clone();
+  const feature = {
+    id: uid(), type: 'sketch', name: 'Sketch on face',
+    params: { plane: { origin: point.toArray(), normal: normal.toArray() }, planeMatrix: planeMatrix({ origin: point.toArray(), normal: normal.toArray() }), entities: [] },
+  };
+  state.sketchFeature = feature;
+  state.sketchMode = true;
+  state.sketchTool = 'rect';
+  runCmd('AddFeature', { feature }).then(() => enterSketchUI());
+}
+function enterSketchUI() {
+  controls.enableRotate = false;
+  state.selection = null;
+  renderSketch();
+  renderToolbar();
+  toast(t('sketch.plane') + ' — ' + t('sketch.rect') + ' / ' + t('sketch.line') + ' / ' + t('sketch.circle'));
+}
+function exitSketch(save = true) {
+  state.sketchMode = false;
+  state.sketchFeature = null;
+  controls.enableRotate = true;
+  sketchGroup.clear();
+  renderToolbar();
+  if (!save) toast(t('sketch.cancel'));
+}
+function screenToPlane(clientX, clientY, planeMatrixArr) {
+  const r = canvas.getBoundingClientRect();
+  const ndc = new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, usingOrtho ? orthoCamera : camera);
+  const m = new THREE.Matrix4().fromArray(planeMatrixArr);
+  const origin = new THREE.Vector3().setFromMatrixPosition(m);
+  const normal = new THREE.Vector3(0, 0, 1).transformDirection(m).normalize();
+  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, origin);
+  const p = new THREE.Vector3();
+  if (!raycaster.ray.intersectPlane(plane, p)) return null;
+  const inv = m.clone().invert();
+  const local = p.applyMatrix4(inv);
+  return { u: Math.round(local.x * 100) / 100, v: Math.round(local.y * 100) / 100 };
+}
+let drawStart = null;
+function drawTap(clientX, clientY) {
+  const f = state.sketchFeature;
+  if (!f) return;
+  const p = screenToPlane(clientX, clientY, f.params.planeMatrix);
+  if (!p) return;
+  const snapped = snapPoint(p, f.params.entities);
+  haptic(6);
+  if (state.sketchTool === 'rect') {
+    if (!drawStart) { drawStart = snapped; return; }
+    const x = Math.min(drawStart.u, snapped.u), y = Math.min(drawStart.v, snapped.v);
+    const w = Math.abs(snapped.u - drawStart.u) || 10, h = Math.abs(snapped.v - drawStart.v) || 10;
+    const ent = { id: uid(), type: 'rect', x, y, w, h, dims: { w: Math.round(w * 100) / 100, h: Math.round(h * 100) / 100 } };
+    drawStart = null;
+    addEntity(ent);
+  } else if (state.sketchTool === 'circle') {
+    if (!drawStart) { drawStart = snapped; return; }
+    const r = Math.max(1, Math.hypot(snapped.u - drawStart.u, snapped.v - drawStart.v));
+    const ent = { id: uid(), type: 'circle', cx: drawStart.u, cy: drawStart.v, r: Math.round(r * 100) / 100, dims: { r: Math.round(r * 100) / 100 } };
+    drawStart = null;
+    addEntity(ent);
+  } else if (state.sketchTool === 'line') {
+    if (!drawStart) { drawStart = snapped; return; }
+    const len = Math.hypot(snapped.u - drawStart.u, snapped.v - drawStart.v);
+    if (len < 0.1) return;
+    const ent = { id: uid(), type: 'line', x1: drawStart.u, y1: drawStart.v, x2: snapped.u, y2: snapped.v, dims: { len: Math.round(len * 100) / 100 } };
+    drawStart = snapped;
+    addEntity(ent);
+  }
+  renderSketch();
+}
+function snapPoint(p, entities) {
+  const g = 1; // 1 mm grid
+  let u = Math.round(p.u / g) * g, v = Math.round(p.v / g) * g;
+  let best = null, bd = 3;
+  for (const e of entities) {
+    const pts = [];
+    if (e.type === 'rect') pts.push([e.x, e.y], [e.x + e.w, e.y], [e.x + e.w, e.y + e.h], [e.x, e.y + e.h]);
+    if (e.type === 'circle') pts.push([e.cx, e.cy]);
+    if (e.type === 'line') pts.push([e.x1, e.y1], [e.x2, e.y2]);
+    for (const [a, b] of pts) {
+      const d = Math.hypot(a - p.u, b - p.v);
+      if (d < bd) { bd = d; best = { u: a, v: b }; }
+    }
+  }
+  return best || { u, v };
+}
+function addEntity(ent) {
+  const f = state.sketchFeature;
+  const before = clone(f.params.entities);
+  const after = [...f.params.entities, ent];
+  f.params.entities = after;
+  state.project.history.undo.push({ type: 'UpdateFeature', data: { id: f.id, before: { params: { entities: before } }, after: { params: { entities: after } } } });
+  state.project.history.redo = [];
+  autosave(); refreshChrome();
+  tutorialAfterAction('sketchEntity', ent);
+}
+function renderSketch() {
+  sketchGroup.clear();
+  const f = state.sketchFeature;
+  if (!f) return;
+  const m = new THREE.Matrix4().fromArray(f.params.planeMatrix);
+  const lineMat = new THREE.LineBasicMaterial({ color: 0x4c8dff, depthTest: false });
+  for (const e of f.params.entities) {
+    if (e.type === 'rect') {
+      const pts = [[e.x, e.y], [e.x + e.w, e.y], [e.x + e.w, e.y + e.h], [e.x, e.y + e.h], [e.x, e.y]].map(([x, y]) => new THREE.Vector3(x, y, 0));
+      const g = new THREE.BufferGeometry().setFromPoints(pts);
+      const line = new THREE.Line(g, lineMat); line.applyMatrix4(m); sketchGroup.add(line);
+      addDimSprite(f, e, 'w', new THREE.Vector3(e.x + e.w / 2, e.y - 2, 0).applyMatrix4(m));
+      addDimSprite(f, e, 'h', new THREE.Vector3(e.x + e.w + 2, e.y + e.h / 2, 0).applyMatrix4(m));
+    } else if (e.type === 'circle') {
+      const pts = [];
+      for (let i = 0; i <= 64; i++) { const a = i / 64 * Math.PI * 2; pts.push(new THREE.Vector3(e.cx + Math.cos(a) * e.r, e.cy + Math.sin(a) * e.r, 0)); }
+      const g = new THREE.BufferGeometry().setFromPoints(pts);
+      const line = new THREE.Line(g, lineMat); line.applyMatrix4(m); sketchGroup.add(line);
+      addDimSprite(f, e, 'r', new THREE.Vector3(e.cx + e.r + 2, e.cy, 0).applyMatrix4(m));
+    } else if (e.type === 'line') {
+      const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(e.x1, e.y1, 0), new THREE.Vector3(e.x2, e.y2, 0)]);
+      const line = new THREE.Line(g, lineMat); line.applyMatrix4(m); sketchGroup.add(line);
+      addDimSprite(f, e, 'len', new THREE.Vector3((e.x1 + e.x2) / 2, (e.y1 + e.y2) / 2 + 2, 0).applyMatrix4(m));
+    }
+  }
+}
+function addDimSprite(feature, entity, key, worldPos) {
+  const val = entity.dims[key];
+  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = 'rgba(76,141,255,0.92)';
+  roundRect(ctx, 4, 8, 248, 48, 12); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 30px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(fmt(val) + ' mm', 128, 34);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, sizeAttenuation: false }));
+  spr.position.copy(worldPos);
+  spr.scale.set(0.18, 0.045, 1);
+  spr.userData.dim = { featureId: feature.id, entityId: entity.id, key };
+  sketchGroup.add(spr);
+}
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function openDimension(dim) {
+  const f = state.project.features.find(x => x.id === dim.featureId);
+  if (!f) return;
+  const ent = f.params.entities.find(e => e.id === dim.entityId);
+  if (!ent) return;
+  openKeypad(t('sketch.editDim'), ent.dims[dim.key], val => {
+    const before = clone(f.params.entities);
+    ent.dims[dim.key] = val;
+    if (ent.type === 'rect' && dim.key === 'w') ent.w = val;
+    if (ent.type === 'rect' && dim.key === 'h') ent.h = val;
+    if (ent.type === 'circle' && dim.key === 'r') ent.r = val;
+    if (ent.type === 'line' && dim.key === 'len') {
+      const len = Math.hypot(ent.x2 - ent.x1, ent.y2 - ent.y1) || 1;
+      const dx = (ent.x2 - ent.x1) / len * val, dy = (ent.y2 - ent.y1) / len * val;
+      ent.x2 = ent.x1 + dx; ent.y2 = ent.y1 + dy;
+    }
+    const after = clone(f.params.entities);
+    state.project.history.undo.push({ type: 'UpdateFeature', data: { id: f.id, before: { params: { entities: before } }, after: { params: { entities: after } } } });
+    state.project.history.redo = [];
+    autosave(); refreshChrome();
+    renderSketch();
+    toast(fmt(val) + ' mm');
+  });
+}
+
+/* ------------------------------ boolean / measure ------------------------- */
+function handleBooleanPick(x, y) {
+  const hit = pickAt(x, y);
+  if (!hit || !hit.object.userData.bodyId) return;
+  const id = hit.object.userData.bodyId;
+  if (state.pickStack.includes(id)) return;
+  state.pickStack.push(id);
+  state.selection = id; renderBodies();
+  if (state.pickStack.length === 2) {
+    const [a, b] = state.pickStack;
+    openSheet(t('bool.title'), `
+      <div class="grid3">
+        <button class="opt" data-op="union">∪<br>${t('bool.union')}</button>
+        <button class="opt" data-op="subtract">−<br>${t('bool.subtract')}</button>
+        <button class="opt" data-op="intersect">∩<br>${t('bool.intersect')}</button>
+      </div>`, body => {
+      body.querySelectorAll('[data-op]').forEach(btn => btn.onclick = async () => {
+        const op = btn.dataset.op;
+        closeSheet();
+        const feature = { id: uid(), type: 'boolean', name: 'Boolean ' + op, params: { op, a, b } };
+        state.pickStack = []; state.selection = null; state.tool = 'select';
+        renderToolbar();
+        await runCmd('AddFeature', { feature });
+      });
+    });
+  } else {
+    toast(t('bool.pickB'));
+  }
+}
+function handleMeasurePick(x, y) {
+  const hit = pickAt(x, y);
+  if (!hit) return;
+  state.measurePts.push(hit.point.clone());
+  if (state.measurePts.length === 2) {
+    const d = state.measurePts[0].distanceTo(state.measurePts[1]);
+    toast(t('measure.dist') + ': ' + fmt(d) + ' mm', 4000);
+    state.measurePts = [];
+  } else toast(t('measure.pick'));
+}
+
+/* -------------------------------- UI: chrome ------------------------------ */
+const TOOLS = [
+  { id: 'add', icon: '＋', key: 'tool.add', fn: openAdd },
+  { id: 'sketch', icon: '✎', key: 'tool.sketch', fn: openSketchPlane },
+  { id: 'extrude', icon: '⬆', key: 'tool.extrude', fn: openExtrude },
+  { id: 'boolean', icon: '◐', key: 'tool.boolean', fn: () => { state.tool = 'boolean'; state.pickStack = []; toast(t('bool.pickA')); renderToolbar(); } },
+  { id: 'move', icon: '✥', key: 'tool.move', fn: () => setTool('move') },
+  { id: 'rotate', icon: '⟳', key: 'tool.rotate', fn: () => setTool('rotate') },
+  { id: 'scale', icon: '⤢', key: 'tool.scale', fn: () => setTool('scale') },
+  { id: 'color', icon: '🎨', key: 'tool.color', fn: openColor },
+  { id: 'measure', icon: '📏', key: 'tool.measure', fn: () => { state.tool = 'measure'; state.measurePts = []; toast(t('measure.pick')); renderToolbar(); } },
+];
+function setTool(mode) {
+  state.tool = mode;
+  renderToolbar(); updateGizmo();
+}
+function renderToolbar() {
+  const make = btn => {
+    const b = document.createElement('button');
+    b.className = 'tbtn' + (state.tool === btn.id ? ' active' : '');
+    b.innerHTML = `<span>${btn.icon}</span><small>${t(btn.key)}</small>`;
+    b.dataset.help = btn.key;
+    b.onclick = () => { haptic(); btn.fn(); };
+    return b;
+  };
+  const rail = $('#rail'), bar = $('#toolbar');
+  rail.innerHTML = ''; bar.innerHTML = '';
+  TOOLS.forEach(btn => { rail.appendChild(make(btn)); bar.appendChild(make(btn)); });
+  if (state.sketchMode) {
+    const extra = [
+      { id: 'rect', icon: '▭', key: 'sketch.rect', fn: () => { state.sketchTool = 'rect'; drawStart = null; } },
+      { id: 'line', icon: '╱', key: 'sketch.line', fn: () => { state.sketchTool = 'line'; drawStart = null; } },
+      { id: 'circle', icon: '◯', key: 'sketch.circle', fn: () => { state.sketchTool = 'circle'; drawStart = null; } },
+      { id: 'finish', icon: '✓', key: 'sketch.finish', fn: () => exitSketch(true) },
+    ];
+    extra.forEach(btn => { rail.prepend(make(btn)); bar.prepend(make(btn)); });
+  }
+}
+function refreshChrome() {
+  if (!state.project) return;
+  $('#proj-name').textContent = state.project.name;
+  $('#btn-undo').style.opacity = state.project.history.undo.length ? 1 : .35;
+  $('#btn-redo').style.opacity = state.project.history.redo.length ? 1 : .35;
+  renderProps();
+}
+function renderProps() {
+  const props = $('#props');
+  if (!props) return;
+  if (!state.selection) { props.innerHTML = `<h3>${t('common.none')}</h3>`; return; }
+  const b = state.bodies.get(state.selection);
+  if (!b) { props.innerHTML = `<h3>${t('common.none')}</h3>`; return; }
+  props.innerHTML = `
+    <h3>${t('common.body')}</h3>
+    <div class="kv"><span>${t('common.feature')}</span><b>${b.name}</b></div>
+    <div class="kv"><span>${t('tool.color')}</span><b>${b.color}</b></div>
+    <div class="kv"><span>X</span><b>${fmt(b.matrix[12])}</b></div>
+    <div class="kv"><span>Y</span><b>${fmt(b.matrix[13])}</b></div>
+    <div class="kv"><span>Z</span><b>${fmt(b.matrix[14])}</b></div>
+    <button class="ghost" style="margin-top:10px" id="props-edit">${t('menu.features')}</button>`;
+  const btn = $('#props-edit'); if (btn) btn.onclick = openFeatures;
+}
+
+/* -------------------------------- sheets ---------------------------------- */
+let sheetOpen = false;
+function openSheet(title, html, mount) {
+  $('#sheet-title').textContent = title;
+  const body = $('#sheet-body');
+  body.innerHTML = html;
+  $('#sheet').classList.add('on');
+  $('#scrim').classList.add('on');
+  sheetOpen = true;
+  mount && mount(body);
+}
+function closeSheet() {
+  $('#sheet').classList.remove('on');
+  $('#scrim').classList.remove('on');
+  sheetOpen = false;
+}
+$('#sheet-close').onclick = closeSheet;
+$('#scrim').onclick = () => { closeSheet(); closeKeypad(); };
+function askText(title, value = '') {
+  return new Promise(res => {
+    openSheet(title, `
+      <label class="fld">${title}</label>
+      <input type="text" id="ask-input" value="${value.replace(/"/g, '&quot;')}" autocomplete="off">
+      <button class="primary" id="ask-ok">${t('common.ok')}</button>
+      <button class="ghost" id="ask-cancel">${t('common.cancel')}</button>`, body => {
+      const inp = body.querySelector('#ask-input');
+      setTimeout(() => inp.focus(), 50);
+      body.querySelector('#ask-ok').onclick = () => { const v = inp.value.trim(); closeSheet(); res(v || null); };
+      body.querySelector('#ask-cancel').onclick = () => { closeSheet(); res(null); };
+    });
+  });
+}
+function confirmSheet(title, text, okLabel = t('common.delete')) {
+  return new Promise(res => {
+    openSheet(title, `
+      <p style="margin:0 0 14px;font-size:14px">${text}</p>
+      <button class="danger" id="cf-ok">${okLabel}</button>
+      <button class="ghost" id="cf-cancel">${t('common.cancel')}</button>`, body => {
+      body.querySelector('#cf-ok').onclick = () => { closeSheet(); res(true); };
+      body.querySelector('#cf-cancel').onclick = () => { closeSheet(); res(false); };
+    });
+  });
+}
+/* keypad */
+let keypadCb = null, keypadBuf = '';
+function openKeypad(title, value, cb) {
+  keypadCb = cb; keypadBuf = String(value ?? '');
+  $('#keypad-title').textContent = title;
+  const body = $('#keypad .body');
+  const keys = ['7', '8', '9', '4', '5', '6', '1', '2', '3', '.', '0', '⌫', '±', 'C', 'OK'];
+  body.innerHTML = `<div class="val" id="kp-val">${keypadBuf}</div>` + keys.map(k =>
+    `<button class="k ${k === 'OK' ? 'ok' : ''}" data-k="${k}">${k}</button>`).join('');
+  body.querySelectorAll('[data-k]').forEach(btn => btn.onclick = () => {
+    const k = btn.dataset.k;
+    if (k === 'OK') { const v = parseFloat(keypadBuf); if (!isNaN(v)) { closeKeypad(); keypadCb && keypadCb(v); } return; }
+    if (k === 'C') keypadBuf = '';
+    else if (k === '⌫') keypadBuf = keypadBuf.slice(0, -1);
+    else if (k === '±') keypadBuf = keypadBuf.startsWith('-') ? keypadBuf.slice(1) : '-' + keypadBuf;
+    else keypadBuf += k;
+    $('#kp-val').textContent = keypadBuf || '0';
+  });
+  $('#keypad').classList.add('on');
+  $('#scrim').classList.add('on');
+  haptic();
+}
+function closeKeypad() { $('#keypad').classList.remove('on'); if (!sheetOpen) $('#scrim').classList.remove('on'); keypadCb = null; }
+$('#keypad-close').onclick = closeKeypad;
+
+/* ------------------------------ tool flows -------------------------------- */
+function openAdd() {
+  openSheet(t('add.title'), `<div class="grid2">
+    ${['box', 'cylinder', 'sphere', 'cone', 'torus', 'wedge'].map(s =>
+      `<button class="opt" data-shape="${s}">${t('add.' + s)}</button>`).join('')}
+  </div>`, body => {
+    body.querySelectorAll('[data-shape]').forEach(btn => btn.onclick = async () => {
+      closeSheet();
+      const shape = btn.dataset.shape;
+      const params = shape === 'box' ? { shape, w: 20, h: 20, d: 20, fillet: 0 }
+        : shape === 'cylinder' ? { shape, r: 10, h: 20, seg: 36 }
+          : shape === 'sphere' ? { shape, r: 12 }
+            : shape === 'cone' ? { shape, r: 10, h: 20 }
+              : shape === 'torus' ? { shape, r: 12, tube: 3.5 }
+                : { shape, w: 20, h: 15, d: 20 };
+      const feature = { id: uid(), type: 'primitive', name: t('add.' + shape), color: '#8899aa', params };
+      await runCmd('AddFeature', { feature });
+      state.selection = feature.id;
+      renderBodies();
+    });
+  });
+}
+function openSketchPlane() {
+  openSheet(t('sketch.plane'), `<div class="grid2">
+    <button class="opt" data-plane="xy">${t('sketch.xy')}</button>
+    <button class="opt" data-plane="xz">${t('sketch.xz')}</button>
+    <button class="opt" data-plane="yz">${t('sketch.yz')}</button>
+    <button class="opt" data-plane="face">${t('sketch.face')}</button>
+  </div>`, body => {
+    body.querySelectorAll('[data-plane]').forEach(btn => btn.onclick = () => {
+      closeSheet();
+      if (btn.dataset.plane === 'face') { state.pendingPlanePick = true; toast(t('sketch.pickFace')); }
+      else startSketch(btn.dataset.plane);
+    });
+  });
+}
+function openExtrude() {
+  const sketches = state.project.features.filter(f => f.type === 'sketch');
+  if (!sketches.length) { toast(t('extrude.noSketch')); return; }
+  openSheet(t('extrude.title'), `
+    <div class="grid2">${sketches.map((s, i) =>
+      `<button class="opt" data-sk="${s.id}">${s.name} ${i + 1}</button>`).join('')}</div>`, body => {
+    body.querySelectorAll('[data-sk]').forEach(btn => btn.onclick = () => {
+      const sketchId = btn.dataset.sk;
+      closeSheet();
+      openKeypad(t('extrude.dist'), 10, async dist => {
+        const feature = { id: uid(), type: 'extrude', name: 'Extrude', color: '#8899aa', params: { sketchId, distance: Math.abs(dist) } };
+        await runCmd('AddFeature', { feature });
+        state.selection = feature.id; renderBodies();
+      });
+    });
+  });
+}
+function openColor() {
+  const id = state.selection;
+  if (!id) { toast(t('common.none')); return; }
+  const b = state.bodies.get(id);
+  if (!b) return;
+  openSheet(t('color.title'), `
+    <input type="color" id="col-in" value="${b.color}" style="width:100%;height:64px;border-radius:12px;border:1px solid var(--border);background:var(--panel2)">
+    <div class="grid3" style="margin-top:10px">
+      ${['#e05252', '#f2a33c', '#f2d43c', '#43c463', '#3cb4f2', '#7a6cf2', '#e05ac8', '#b0b0be'].map(c =>
+        `<button class="opt" data-c="${c}" style="background:${c};min-height:44px"></button>`).join('')}
+    </div>
+    <button class="primary" id="col-ok">${t('common.ok')}</button>`, body => {
+    const inp = body.querySelector('#col-in');
+    body.querySelectorAll('[data-c]').forEach(b2 => b2.onclick = () => { inp.value = b2.dataset.c; });
+    body.querySelector('#col-ok').onclick = async () => {
+      closeSheet();
+      await runCmd('SetColor', { bodyId: id, color: inp.value, prev: b.color });
+    };
+  });
+}
+function openFeatures() {
+  const feats = state.project.features;
+  openSheet(t('menu.features'), feats.length ? feats.map((f, i) => `
+    <div class="rowline">
+      <span style="width:22px;color:var(--muted)">${i + 1}</span>
+      <span class="grow">${f.name || f.type}<br><small style="color:var(--muted)">${f.type}</small></span>
+      <button data-edit="${f.id}" style="padding:8px">✎</button>
+      <button data-del="${f.id}" style="padding:8px">🗑</button>
+    </div>`).join('') : `<p>${t('common.none')}</p>`, body => {
+    body.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => editFeature(b.dataset.edit));
+    body.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+      const id = b.dataset.del;
+      const idx = state.project.features.findIndex(f => f.id === id);
+      const feature = state.project.features[idx];
+      closeSheet();
+      await runCmd('RemoveFeature', { feature, index: idx });
+      toast(t('toast.deleted'));
+    });
+  });
+}
+function editFeature(id) {
+  const f = state.project.features.find(x => x.id === id);
+  if (!f) return;
+  if (f.type === 'extrude') {
+    openKeypad(t('extrude.dist'), f.params.distance, async v => {
+      const before = { params: { distance: f.params.distance } };
+      f.params.distance = Math.abs(v);
+      const after = { params: { distance: f.params.distance } };
+      state.project.history.undo.push({ type: 'UpdateFeature', data: { id, before, after } });
+      state.project.history.redo = []; autosave(); await rebuild(); refreshChrome();
+    });
+  } else if (f.type === 'primitive' && f.params.shape === 'box') {
+    openSheet(f.name, `
+      <label class="fld">Breite / W</label><input type="number" id="ed-w" value="${f.params.w}">
+      <label class="fld">Höhe / H</label><input type="number" id="ed-h" value="${f.params.h}">
+      <label class="fld">Tiefe / D</label><input type="number" id="ed-d" value="${f.params.d}">
+      <button class="primary" id="ed-ok">${t('common.ok')}</button>`, body => {
+      body.querySelector('#ed-ok').onclick = async () => {
+        const before = clone(f.params);
+        f.params.w = +body.querySelector('#ed-w').value || f.params.w;
+        f.params.h = +body.querySelector('#ed-h').value || f.params.h;
+        f.params.d = +body.querySelector('#ed-d').value || f.params.d;
+        const after = clone(f.params);
+        closeSheet();
+        state.project.history.undo.push({ type: 'UpdateFeature', data: { id, before: { params: before }, after: { params: after } } });
+        state.project.history.redo = []; autosave(); await rebuild(); refreshChrome();
+      };
+    });
+  } else {
+    toast(f.name + ' — ' + f.type);
+  }
+}
+function openPropsSheet(id) {
+  const b = state.bodies.get(id);
+  if (!b) return;
+  openSheet(b.name, `
+    <div class="kv" style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)">
+      <span>${t('tool.color')}</span><b>${b.color}</b></div>
+    <div class="grid2" style="margin-top:10px">
+      <button class="opt" id="ps-color">🎨 ${t('tool.color')}</button>
+      <button class="opt" id="ps-feat">${t('menu.features')}</button>
+    </div>`, body => {
+    body.querySelector('#ps-color').onclick = () => { closeSheet(); openColor(); };
+    body.querySelector('#ps-feat').onclick = () => { closeSheet(); openFeatures(); };
+  });
+}
+
+/* --------------------------------- menu ----------------------------------- */
+function openMenu() {
+  openSheet(t('menu.open'), `
+    <div class="grid2">
+      <button class="opt" data-m="export">⬇ ${t('menu.export')}</button>
+      <button class="opt" data-m="import">⬆ ${t('menu.import')}</button>
+      <button class="opt" data-m="features">🌳 ${t('menu.features')}</button>
+      <button class="opt" data-m="settings">⚙ ${t('menu.settings')}</button>
+      <button class="opt" data-m="help">? ${t('menu.help')}</button>
+      <button class="opt" data-m="shortcuts">⌨ ${t('menu.shortcuts')}</button>
+      <button class="opt" data-m="projects">🗂 ${t('menu.projects')}</button>
+      <button class="opt" data-m="about">ℹ ${t('menu.about')}</button>
+    </div>`, body => {
+    body.querySelectorAll('[data-m]').forEach(btn => btn.onclick = () => {
+      const m = btn.dataset.m; closeSheet();
+      if (m === 'export') openExport();
+      if (m === 'import') $('#file-input').click();
+      if (m === 'features') openFeatures();
+      if (m === 'settings') openSettings();
+      if (m === 'help') openHelpMenu();
+      if (m === 'shortcuts') openShortcuts();
+      if (m === 'projects') { flushSave().then(showProjects); }
+      if (m === 'about') openSheet('PocketCAD', `<p style="font-size:14px;line-height:1.5">PocketCAD is a little parametric CAD that fits in your pocket. Everything is stored on this device. Built with three.js and a mesh CSG kernel; OpenCascade.js is reserved as an optional kernel hook.</p>`);
+    });
+  });
+}
+function openShortcuts() {
+  const rows = [
+    ['Ctrl+Z', t('undo')], ['Ctrl+Y / Ctrl+Shift+Z', t('redo')],
+    ['Delete', 'Delete selected body'], ['Esc', 'Cancel tool / close sheet'],
+    ['G', t('tool.move')], ['R', t('tool.rotate')], ['S', t('tool.scale')],
+    ['1', 'Front view'], ['2', 'Top view'], ['3', 'Right view'], ['4', 'Isometric view'],
+    ['F', 'Frame model'], ['?', t('menu.shortcuts')],
+  ];
+  openSheet(t('menu.shortcuts'), `<div>${rows.map(([k, v]) => `<div class="rowline"><span class="grow">${v}</span><b>${k}</b></div>`).join('')}</div>`);
+}
+
+/* ------------------------------- settings --------------------------------- */
+async function openSettings() {
+  let usage = '';
+  try {
+    if (navigator.storage?.estimate) {
+      const e = await navigator.storage.estimate();
+      usage = `${(e.usage / 1048576).toFixed(1)} MB / ${(e.quota / 1048576).toFixed(0)} MB`;
+    }
+  } catch (e) { usage = '—'; }
+  openSheet(t('settings.title'), `
+    <label class="fld">${t('settings.lang')}</label>
+    <div class="grid2">
+      <button class="opt" id="set-en">English</button>
+      <button class="opt" id="set-de">Deutsch</button>
+    </div>
+    <label class="fld">${t('settings.theme')}</label>
+    <div class="grid2">
+      <button class="opt" id="set-dark">${t('theme.dark')}</button>
+      <button class="opt" id="set-light">${t('theme.light')}</button>
+    </div>
+    <div class="rowline"><span class="grow">${t('settings.haptics')}</span>
+      <label class="switch"><input type="checkbox" id="set-haptics" ${state.settings.haptics ? 'checked' : ''}><i></i></label></div>
+    <div class="rowline"><span class="grow">${t('settings.usage')}</span><b>${usage}</b></div>
+    <button class="ghost" id="set-cleanup">${t('settings.cleanup')}</button>
+    <button class="ghost" id="set-tut">${t('settings.replay')}</button>
+    <button class="ghost" id="set-keys">${t('settings.shortcuts')}</button>`, body => {
+    body.querySelector('#set-en').onclick = () => setLang('en');
+    body.querySelector('#set-de').onclick = () => setLang('de');
+    body.querySelector('#set-dark').onclick = () => setTheme('dark');
+    body.querySelector('#set-light').onclick = () => setTheme('light');
+    body.querySelector('#set-haptics').onchange = e => { state.settings.haptics = e.target.checked; saveSettings(); };
+    body.querySelector('#set-cleanup').onclick = async () => {
+      if (!state.project) return;
+      state.project.history.undo = state.project.history.undo.slice(-10);
+      await dbPut(state.project);
+      toast(t('settings.cleanup') + ' ✓');
+    };
+    body.querySelector('#set-tut').onclick = () => { closeSheet(); startTutorialFlow(); };
+    body.querySelector('#set-keys').onclick = () => { closeSheet(); openShortcuts(); };
+  });
+}
+async function setLang(l) {
+  lang = l; state.settings.lang = l; await saveSettings(); applyLang(); renderToolbar(); refreshChrome(); closeSheet();
+  toast(l === 'de' ? 'Deutsch' : 'English');
+}
+async function setTheme(th) {
+  state.settings.theme = th;
+  document.documentElement.dataset.theme = th;
+  await saveSettings(); applyThemeToScene(); closeSheet();
+}
+
+/* --------------------------------- help ----------------------------------- */
+const HELP = {
+  'projects.new': 'Creates a new empty project. Everything is saved on this device automatically.',
+  'menu.open': 'Opens the main menu: export, import, settings, tutorial and the feature tree.',
+  'undo': 'Takes back the last action. You can undo many steps, even after reopening the app.',
+  'redo': 'Puts back an action you just undid.',
+  'save': 'Saves right now. Autosave is already on, so this is just for peace of mind.',
+  'tool.add': 'Adds a basic solid: box, cylinder, sphere, cone, torus or wedge.',
+  'tool.sketch': 'Starts a 2D sketch on a plane or a flat face.',
+  'tool.extrude': 'Pulls a sketch into a body.',
+  'tool.boolean': 'Combines two bodies: union, subtract or intersect.',
+  'tool.move': 'Drag the arrows to move the selected body. You can also type numbers.',
+  'tool.rotate': 'Drag the rings to rotate the selected body.',
+  'tool.scale': 'Drag the boxes to resize the selected body.',
+  'tool.color': 'Picks a color for the selected body. The color survives STL/3MF export.',
+  'tool.measure': 'Tap two points to measure the distance between them.',
+  'sketch.rect': 'Draw a rectangle: tap one corner, then the opposite corner.',
+  'sketch.line': 'Draw a line: tap start, then end. Lines can form a closed profile.',
+  'sketch.circle': 'Draw a circle: tap the center, then a point on the edge.',
+  'sketch.finish': 'Leaves sketch mode. Your sketch stays in the feature tree.',
+  'extrude.dist': 'How far the sketch is pulled, in millimetres.',
+  'export.history': 'Also saves the full editable feature history as a .cadproj.json inside a zip.',
+  'default': 'Hold a ? icon for a plain-language explanation.',
+};
+let helpTimer = null;
+function showHelp(target) {
+  const key = target.dataset.help || '';
+  const text = HELP[key] || HELP.default;
+  const pop = $('#help-pop');
+  const r = target.getBoundingClientRect();
+  pop.textContent = text;
+  pop.classList.add('on');
+  const pw = 260;
+  pop.style.left = clamp(r.left + r.width / 2 - pw / 2, 8, innerWidth - pw - 8) + 'px';
+  pop.style.top = (r.bottom + 8) + 'px';
+}
+function hideHelp() { $('#help-pop').classList.remove('on'); }
+document.addEventListener('pointerdown', e => {
+  const q = e.target.closest('[data-help], .qmark');
+  if (q) { clearTimeout(helpTimer); helpTimer = setTimeout(() => showHelp(q), 250); }
+});
+document.addEventListener('pointerup', hideHelp);
+document.addEventListener('pointercancel', hideHelp);
+
+/* -------------------------------- export ---------------------------------- */
+function worldGeometry(body) {
+  const g = body.geometry.clone();
+  g.applyMatrix4(new THREE.Matrix4().fromArray(body.matrix || IDENT));
+  if (!g.attributes.normal) g.computeVertexNormals();
+  return g;
+}
+function download(name, blob) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+}
+function exportSTL() {
+  const group = new THREE.Group();
+  for (const b of state.bodies.values()) group.add(new THREE.Mesh(worldGeometry(b), new THREE.MeshBasicMaterial()));
+  const data = new STLExporter().parse(group, { binary: true });
+  return new Blob([data], { type: 'model/stl' });
+}
+function exportOBJ() {
+  const group = new THREE.Group();
+  for (const b of state.bodies.values()) {
+    const m = new THREE.Mesh(worldGeometry(b), new THREE.MeshBasicMaterial());
+    m.name = b.name; group.add(m);
+  }
+  return new Blob([new OBJExporter().parse(group)], { type: 'text/plain' });
+}
+function hexTo3mf(hex) {
+  const h = (hex || '#8899aa').replace('#', '').padEnd(6, '0').slice(0, 6);
+  return '#' + h.toUpperCase() + 'FF';
+}
+function export3MF() {
+  const bodies = [...state.bodies.values()];
+  const colors = bodies.map(b => b.color);
+  const uniq = [...new Set(colors)];
+  const bases = uniq.map(c => `<base name="body_${c.replace('#', '')}" displaycolor="${hexTo3mf(c)}"/>`).join('');
+  let objectsXml = '';
+  bodies.forEach((b, i) => {
+    const g = worldGeometry(b);
+    const pos = g.attributes.position.array;
+    const idx = g.index ? g.index.array : [...Array(pos.length / 3).keys()];
+    let verts = '';
+    for (let k = 0; k < pos.length; k += 3) verts += `<vertex x="${pos[k].toFixed(4)}" y="${pos[k + 1].toFixed(4)}" z="${pos[k + 2].toFixed(4)}"/>`;
+    let tris = '';
+    for (let k = 0; k < idx.length; k += 3) tris += `<triangle v1="${idx[k]}" v2="${idx[k + 1]}" v3="${idx[k + 2]}"/>`;
+    const pid = uniq.indexOf(b.color);
+    objectsXml += `<object id="${i + 2}" type="model" pid="1" pindex="${pid}" name="${escapeXml(b.name)}"><mesh><vertices>${verts}</vertices><triangles>${tris}</triangles></mesh></object>`;
+  });
+  const items = bodies.map((_, i) => `<item objectid="${i + 2}"/>`).join('');
+  const model = `<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+ <metadata name="Title">PocketCAD export</metadata>
+ <resources>
+  <basematerials id="1">${bases}</basematerials>
+  ${objectsXml}
+ </resources>
+ <build>${items}</build>
+</model>`;
+  const contentTypes = `<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+ <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+ <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
+</Types>`;
+  const rels = `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+ <Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
+</Relationships>`;
+  const zip = zipSync({
+    '[Content_Types].xml': strToU8(contentTypes),
+    '_rels/.rels': strToU8(rels),
+    '3D/3dmodel.model': strToU8(model),
+  });
+  return new Blob([zip], { type: 'model/3mf' });
+}
+function escapeXml(s) { return String(s).replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c])); }
+
+function projectJSON() {
+  const p = clone(state.project);
+  p.version = 1;
+  // persist camera
+  p.camera = { pos: (usingOrtho ? orthoCamera : camera).position.toArray(), target: controls.target.toArray(), ortho: usingOrtho };
+  return JSON.stringify(p);
+}
+async function openExport() {
+  openSheet(t('export.title'), `
+    <label class="fld">${t('export.format')}</label>
+    <div class="grid3">
+      <button class="opt" data-f="stl">STL</button>
+      <button class="opt" data-f="obj">OBJ</button>
+      <button class="opt" data-f="3mf">3MF</button>
+    </div>
+    <div class="rowline"><span class="grow">${t('export.history')}</span>
+      <label class="switch"><input type="checkbox" id="ex-hist"><i></i></label></div>
+    <button class="primary" id="ex-go">${t('export.do')}</button>`, body => {
+    body.querySelector('#ex-go').onclick = () => {
+      const fmt = body.querySelector('[data-f].sel')?.dataset.f || 'stl';
+      const withHist = body.querySelector('#ex-hist').checked;
+      closeSheet();
+      doExport(fmt, withHist);
+    };
+    body.querySelectorAll('[data-f]').forEach(b => b.onclick = () => {
+      body.querySelectorAll('[data-f]').forEach(x => x.style.borderColor = '');
+      b.style.borderColor = 'var(--accent)';
+      b.classList.add('sel');
+    });
+    body.querySelector('[data-f="stl"]').classList.add('sel');
+  });
+}
+function doExport(fmt, withHist) {
+  let blob, ext;
+  if (fmt === 'obj') { blob = exportOBJ(); ext = 'obj'; }
+  else if (fmt === '3mf') { blob = export3MF(); ext = '3mf'; }
+  else { blob = exportSTL(); ext = 'stl'; }
+  const safe = (state.project.name || 'model').replace(/[^\w\-]+/g, '_');
+  if (!withHist) { download(safe + '.' + ext, blob); return; }
+  // zip: model + history
+  blob.arrayBuffer().then(buf => {
+    const files = { [safe + '.' + ext]: new Uint8Array(buf), [safe + '.cadproj.json']: strToU8(projectJSON()) };
+    const zip = zipSync(files);
+    download(safe + '.zip', new Blob([zip], { type: 'application/zip' }));
+  });
+}
+
+/* -------------------------------- import ---------------------------------- */
+$('#file-input').onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  await importFile(file);
+};
+async function importFile(file) {
+  const name = file.name.toLowerCase();
+  try {
+    if (name.endsWith('.zip')) {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const files = unzipSync(buf);
+      const projKey = Object.keys(files).find(k => k.endsWith('.cadproj.json'));
+      if (projKey) { await importProjectJSON(strFromU8(files[projKey])); return; }
+      const modelKey = Object.keys(files).find(k => /\.(stl|obj|3mf)$/i.test(k));
+      if (modelKey) {
+        const ext = modelKey.split('.').pop().toLowerCase();
+        const blob = new Blob([files[modelKey]]);
+        const f2 = new File([blob], 'import.' + ext);
+        await importMeshFile(f2, ext);
+        return;
+      }
+      toast('Nothing usable in zip.'); return;
+    }
+    if (name.endsWith('.json') || name.endsWith('.cadproj.json')) { await importProjectJSON(await file.text()); return; }
+    if (name.endsWith('.stl') || name.endsWith('.obj') || name.endsWith('.3mf')) {
+      await importMeshFile(file, name.split('.').pop()); return;
+    }
+    toast('Unsupported file.');
+  } catch (err) { console.error(err); toast('Import failed: ' + err.message); }
+}
+async function importProjectJSON(text) {
+  let p;
+  try { p = JSON.parse(text); } catch (e) { toast('Bad project file.'); return; }
+  p = migrate(p);
+  p.id = uid(); // avoid clobbering
+  p.name = (p.name || 'Imported') + ' (import)';
+  p.updatedAt = Date.now();
+  await dbPut(p);
+  toast('Project imported ✓');
+  if (state.project) { await flushSave(); showProjects(); }
+  else { await showProjects(); }
+}
+async function importMeshFile(file, ext) {
+  let geometry = null;
+  if (ext === 'stl') {
+    const buf = await file.arrayBuffer();
+    geometry = new STLLoader().parse(buf);
+  } else if (ext === 'obj') {
+    const text = await file.text();
+    const group = new OBJLoader().parse(text);
+    const geos = [];
+    group.traverse(o => { if (o.isMesh) { const g = o.geometry.clone(); g.applyMatrix4(o.matrixWorld); geos.push(g); } });
+    geometry = mergeGeometries(geos);
+  } else if (ext === '3mf') {
+    const buf = await file.arrayBuffer();
+    const group = new ThreeMFLoader().parse(buf);
+    const geos = [];
+    group.traverse(o => { if (o.isMesh) { const g = o.geometry.clone(); g.applyMatrix4(o.matrixWorld); geos.push(g); } });
+    geometry = mergeGeometries(geos);
+  }
+  if (!geometry) { toast('Could not read mesh.'); return; }
+  geometry = geometry.index ? geometry.toNonIndexed() : geometry;
+  const positions = Array.from(geometry.attributes.position.array).map(v => Math.round(v * 10000) / 10000);
+  const feature = {
+    id: uid(), type: 'import', name: file.name.replace(/\.[^.]+$/, '') || 'Imported',
+    color: '#b0b0be', params: { positions, index: null, sourceName: file.name },
+  };
+  if (!state.project) {
+    const p = newProject('Imported mesh');
+    await dbPut(p); await openProject(p.id);
+  }
+  await runCmd('AddFeature', { feature });
+  state.selection = feature.id; renderBodies();
+  if (!state.settings.importNoticeShown) {
+    state.settings.importNoticeShown = true; saveSettings();
+    toast(t('import.foreign'), 6000);
+  }
+}
+
+/* ------------------------------ projects UI ------------------------------- */
+function newProject(name) {
+  return {
+    id: uid(), version: 1, name: name || 'Untitled', unit: 'mm',
+    features: [], history: { undo: [], redo: [] },
+    camera: null, createdAt: Date.now(), updatedAt: Date.now(),
+  };
+}
+function migrate(p) {
+  if (!p.version) p.version = 1;
+  if (!p.history) p.history = { undo: [], redo: [] };
+  if (!Array.isArray(p.features)) p.features = [];
+  if (!p.unit) p.unit = 'mm';
+  if (!p.camera) p.camera = null;
+  return p;
+}
+async function showProjects() {
+  if (state.project) await flushSave();
+  state.project = null;
+  $('#app').classList.add('hidden');
+  $('#projects').classList.remove('hidden');
+  const all = (await dbAll()).map(migrate).sort((a, b) => b.updatedAt - a.updatedAt);
+  state.projects = all;
+  const grid = $('#project-grid');
+  grid.innerHTML = all.length ? '' : `<p style="color:var(--muted)">${t('projects.empty')}</p>`;
+  all.forEach(p => {
+    const card = document.createElement('div');
+    card.className = 'pcard';
+    card.innerHTML = `
+      <div class="nm">${escapeXml(p.name)}</div>
+      <div class="meta">${new Date(p.updatedAt).toLocaleString()} · ${p.features.length} ${t('common.feature')}</div>
+      <div class="row">
+        <button class="primary" data-act="open">${t('projects.open')}</button>
+        <button data-act="rename">${t('projects.rename')}</button>
+        <button data-act="dup">${t('projects.dup')}</button>
+        <button data-act="del">${t('projects.del')}</button>
+      </div>`;
+    card.querySelectorAll('[data-act]').forEach(btn => btn.onclick = async () => {
+      const act = btn.dataset.act;
+      if (act === 'open') await openProject(p.id);
+      if (act === 'rename') {
+        const n = await askText(t('projects.name'), p.name);
+        if (n) { p.name = n; p.updatedAt = Date.now(); await dbPut(p); showProjects(); }
+      }
+      if (act === 'dup') {
+        const cp = clone(p); cp.id = uid(); cp.name = p.name + ' copy'; cp.createdAt = Date.now(); cp.updatedAt = Date.now();
+        await dbPut(cp); showProjects();
+      }
+      if (act === 'del') {
+        if (await confirmSheet(t('projects.del'), t('projects.delConfirm'))) { await dbDel(p.id); showProjects(); }
+      }
+    });
+    grid.appendChild(card);
+  });
+}
+async function openProject(id) {
+  const p = migrate(await dbGet(id));
+  if (!p) return;
+  state.project = p;
+  state.selection = null;
+  state.pickStack = [];
+  state.tool = 'select';
+  state.sketchMode = false;
+  $('#projects').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  applyThemeToScene();
+  await rebuild();
+  if (p.camera) {
+    (usingOrtho ? orthoCamera : camera).position.fromArray(p.camera.pos);
+    controls.target.fromArray(p.camera.target);
+    if (p.camera.ortho !== usingOrtho) toggleOrtho(p.camera.ortho);
+    controls.update();
+  }
+  refreshChrome(); renderToolbar();
+  if (state.tutorialWait) renderTutorial();
+  autosave(true);
+}
+$('#btn-new-project').onclick = async () => {
+  const n = await askText(t('projects.name'), 'My part');
+  if (!n) return;
+  const p = newProject(n);
+  await dbPut(p);
+  await openProject(p.id);
+  if (!state.settings.tutorialChosen) askTutorialFirstRun();
+};
+$('#btn-export-all').onclick = async () => {
+  const all = (await dbAll()).map(migrate);
+  const data = { app: 'PocketCAD', version: 1, exportedAt: Date.now(), projects: all };
+  download('pocketcad-all-projects.json', new Blob([JSON.stringify(data)], { type: 'application/json' }));
+};
+$('#btn-import-all').onclick = () => {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.json';
+  inp.onchange = async () => {
+    const f = inp.files[0]; if (!f) return;
+    const data = JSON.parse(await f.text());
+    if (data.projects && Array.isArray(data.projects)) {
+      for (const p of data.projects) { p.id = uid(); await dbPut(migrate(p)); }
+      toast('Imported ' + data.projects.length + ' projects');
+      showProjects();
+    }
+  };
+  inp.click();
+};
+$('#btn-settings-projects').onclick = openSettings;
+
+/* ------------------------------- autosave --------------------------------- */
+let saveTimer = null;
+function autosave(immediate = false) {
+  if (!state.project) return;
+  setStatus('saving');
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flushSave, immediate ? 30 : 420);
+}
+async function flushSave() {
+  clearTimeout(saveTimer);
+  if (!state.project) return;
+  const p = state.project;
+  p.updatedAt = Date.now();
+  // Persist camera
+  p.camera = { pos: (usingOrtho ? orthoCamera : camera).position.toArray(), target: controls.target.toArray(), ortho: usingOrtho };
+  // Cap persisted history at 200 (in-session stack stays deeper)
+  if (p.history.undo.length > 200) {
+    p.history.undo = p.history.undo.slice(-200);
+    state.undoTrimmed = true;
+  }
+  if (p.history.redo.length > 200) p.history.redo = p.history.redo.slice(-200);
+  try {
+    await dbPut(p);
+    setStatus('saved');
+  } catch (err) {
+    if (err && (err.name === 'QuotaExceededError' || /quota/i.test(err.message || ''))) {
+      await handleQuota(p);
+    } else {
+      console.warn(err); setStatus('error');
+    }
+  }
+}
+async function handleQuota(p) {
+  let tries = 0;
+  while (tries++ < 6 && p.history.undo.length > 5) {
+    const cut = Math.max(5, Math.floor(p.history.undo.length * 0.15));
+    p.history.undo = p.history.undo.slice(cut);
+    state.undoTrimmed = true;
+    try { await dbPut(p); toast(t('storage.full'), 5000); setStatus('saved'); return; }
+    catch (e) { /* keep trimming */ }
+  }
+  toast(t('storage.blocked'), 7000);
+  setStatus('error');
+}
+function setStatus(k) {
+  const el = $('#save-status');
+  if (!el) return;
+  el.textContent = k === 'saving' ? t('saving') : k === 'saved' ? t('saved') : '⚠';
+  el.style.color = k === 'saved' ? 'var(--ok)' : k === 'saving' ? 'var(--muted)' : 'var(--danger)';
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushSave(); });
+addEventListener('pagehide', () => { flushSave(); });
+
+/* -------------------------------- settings -------------------------------- */
+async function loadSettings() {
+  const row = await metaGet('settings');
+  if (row && row.v) Object.assign(state.settings, row.v);
+  lang = state.settings.lang || 'en';
+  document.documentElement.dataset.theme = state.settings.theme || 'dark';
+}
+async function saveSettings() { await metaPut('settings', state.settings); }
+function applyTheme() { document.documentElement.dataset.theme = state.settings.theme || 'dark'; }
+
+/* -------------------------------- tutorial -------------------------------- */
+const CHAPTERS = [
+  {
+    id: 'camera', title: { en: 'Look around', de: 'Umschauen' }, steps: [
+      { en: 'Drag with one finger to orbit. Two fingers pan and zoom.', de: 'Zieh mit einem Finger, um zu kreisen. Zwei Finger verschieben und zoomen.', target: '#viewport', wait: 'orbit' },
+      { en: 'This is the viewport. Everything you build shows up here.', de: 'Das ist der Viewport. Alles, was du baust, erscheint hier.', target: '#viewport' },
+    ]
+  },
+  {
+    id: 'primitive', title: { en: 'Your first body', de: 'Dein erster Körper' }, steps: [
+      { en: 'Tap Add, then Box. A box appears in the viewport.', de: 'Tippe auf Hinzufügen und dann auf Box. Eine Box erscheint.', target: '[data-help="tool.add"]', wait: 'primitive' },
+      { en: 'Tap the box to select it. Blue glow means selected.', de: 'Tippe die Box an, um sie auszuwählen. Blau heißt ausgewählt.', target: '#viewport', wait: 'tapBody' },
+    ]
+  },
+  {
+    id: 'sketch', title: { en: 'Sketch a rectangle', de: 'Rechteck skizzieren' }, steps: [
+      { en: 'Tap Sketch, pick a plane, then draw a rectangle.', de: 'Tippe auf Sketch, wähle eine Ebene und zeichne ein Rechteck.', target: '[data-help="tool.sketch"]', wait: 'sketchEntity' },
+      { en: 'Tap a blue dimension number to type an exact size.', de: 'Tippe auf eine blaue Maßzahl, um eine exakte Größe einzugeben.', target: '#viewport', wait: 'dimension' },
+    ]
+  },
+  {
+    id: 'extrude', title: { en: 'Pull it into 3D', de: 'In 3D ziehen' }, steps: [
+      { en: 'Tap Extrude, choose your sketch, then type a distance.', de: 'Tippe auf Extrude, wähle deinen Sketch und gib eine Tiefe ein.', target: '[data-help="tool.extrude"]', wait: 'extrude' },
+    ]
+  },
+  {
+    id: 'boolean', title: { en: 'Cut and combine', de: 'Schneiden und kombinieren' }, steps: [
+      { en: 'Make a second body, then use Boolean → Subtract.', de: 'Erzeuge einen zweiten Körper und nutze Boolean → Abziehen.', target: '[data-help="tool.boolean"]', wait: 'boolean' },
+    ]
+  },
+  {
+    id: 'color', title: { en: 'Give it color', de: 'Farbe geben' }, steps: [
+      { en: 'Select a body, tap Color, pick something nice.', de: 'Wähle einen Körper, tippe auf Farbe und such dir was Schönes aus.', target: '[data-help="tool.color"]', wait: 'color' },
+    ]
+  },
+  {
+    id: 'undo', title: { en: 'Undo & save', de: 'Undo & Speichern' }, steps: [
+      { en: 'Undo takes back actions. Autosave keeps your work safe.', de: 'Undo nimmt Aktionen zurück. Autosave schützt deine Arbeit.', target: '#btn-undo' },
+      { en: 'Close the browser and reopen — your model and undo stack come back.', de: 'Schließe den Browser und öffne ihn neu — Modell und Undo-Verlauf sind wieder da.', target: '#btn-save' },
+    ]
+  },
+  {
+    id: 'export', title: { en: 'Export for printing', de: 'Für den Druck exportieren' }, steps: [
+      { en: 'Menu → Export. Pick STL or 3MF and download.', de: 'Menü → Exportieren. Wähle STL oder 3MF und lade herunter.', target: '#btn-menu', wait: 'export' },
+    ]
+  },
+];
+let tut = { active: false, chapter: 0, step: 0, short: false };
+function askTutorialFirstRun() {
+  openSheet(t('tutorial.title'), `
+    <p style="margin:0 0 14px;font-size:14px">${t('tutorial.firstRun')}</p>
+    <button class="primary" id="tf-tut">${t('tutorial.short')} / ${t('tutorial.full')}</button>
+    <button class="ghost" id="tf-normal">${t('tutorial.normal')}</button>`, body => {
+    body.querySelector('#tf-tut').onclick = () => { closeSheet(); state.settings.tutorialChosen = true; saveSettings(); startTutorialFlow(); };
+    body.querySelector('#tf-normal').onclick = () => { closeSheet(); state.settings.tutorialChosen = true; saveSettings(); };
+  });
+}
+function startTutorialFlow() {
+  openSheet(t('tutorial.title'), `
+    <p style="margin:0 0 14px;font-size:14px">${t('tutorial.title')}</p>
+    <button class="primary" id="tt-short">${t('tutorial.short')}</button>
+    <button class="ghost" id="tt-full">${t('tutorial.full')}</button>`, body => {
+    body.querySelector('#tt-short').onclick = () => { closeSheet(); beginTutorial(true); };
+    body.querySelector('#tt-full').onclick = () => { closeSheet(); beginTutorial(false); };
+  });
+}
+async function beginTutorial(short) {
+  state.settings.tutorialChosen = true;
+  state.settings.tutorialMode = short ? 'short' : 'full';
+  await saveSettings();
+  // tutorial practice project
+  if (!state.project || state.project.name !== 'Tutorial Practice') {
+    let tp = (await dbAll()).find(p => p.name === 'Tutorial Practice');
+    if (!tp) { tp = newProject('Tutorial Practice'); await dbPut(tp); }
+    await openProject(tp.id);
+  }
+  tut = { active: true, chapter: state.settings.tutorialChapter || 0, step: state.settings.tutorialStep || 0, short };
+  renderTutorial();
+}
+function renderTutorial() {
+  if (!tut.active) return;
+  const ch = CHAPTERS[tut.chapter];
+  if (!ch) { endTutorial(); return; }
+  const step = ch.steps[tut.step];
+  if (!step) {
+    // chapter done
+    if (!state.settings.tutorialDone.includes(ch.id)) state.settings.tutorialDone.push(ch.id);
+    state.settings.tutorialChapter = tut.chapter + 1;
+    state.settings.tutorialStep = 0;
+    saveSettings();
+    toast(t('tutorial.done'));
+    if (tut.short || tut.chapter >= CHAPTERS.length - 1) { endTutorial(); return; }
+    tut.chapter++; tut.step = 0; renderTutorial(); return;
+  }
+  $('#tut').classList.add('on');
+  const target = document.querySelector(step.target) || document.querySelector('#viewport');
+  const r = target.getBoundingClientRect();
+  const hole = $('#tut-hole');
+  hole.style.left = Math.max(4, r.left - 4) + 'px';
+  hole.style.top = Math.max(4, r.top - 4) + 'px';
+  hole.style.width = Math.max(30, r.width + 8) + 'px';
+  hole.style.height = Math.max(30, r.height + 8) + 'px';
+  const card = $('#tut-card');
+  card.innerHTML = `
+    <div class="ch">${t('tutorial.chapter')} ${tut.chapter + 1}/${CHAPTERS.length} · ${ch.title[lang] || ch.title.en}</div>
+    <p>${step[lang] || step.en}</p>
+    <div class="nav">
+      <button id="tut-skip">${t('tutorial.skip')}</button>
+      <button class="next" id="tut-next">${t('tutorial.next')}</button>
+    </div>
+    ${step.wait ? `<div class="hint">Do the action, then tap Next.</div>` : ''}`;
+  $('#tut-skip').onclick = () => { tut.step++; state.settings.tutorialStep = tut.step; saveSettings(); renderTutorial(); };
+  $('#tut-next').onclick = () => {
+    if (step.wait && state.tutorialWait !== 'done') { toast('Try the action first 🙂'); return; }
+    state.tutorialWait = null;
+    tut.step++; state.settings.tutorialStep = tut.step; saveSettings(); renderTutorial();
+  };
+  state.tutorialWait = step.wait || null;
+}
+function tutorialAfterAction(type, data) {
+  if (!tut.active) return;
+  const ch = CHAPTERS[tut.chapter]; if (!ch) return;
+  const step = ch.steps[tut.step]; if (!step || !step.wait) return;
+  const map = { primitive: 'primitive', sketchEntity: 'sketchEntity', AddFeature: type, tapBody: 'tapBody', dimension: 'dimension' };
+  if (step.wait === 'primitive' && type === 'AddFeature' && data.feature?.type === 'primitive') tutorialCompleteWait();
+  if (step.wait === 'sketchEntity' && type === 'sketchEntity') tutorialCompleteWait();
+  if (step.wait === 'extrude' && type === 'AddFeature' && data.feature?.type === 'extrude') tutorialCompleteWait();
+  if (step.wait === 'boolean' && type === 'AddFeature' && data.feature?.type === 'boolean') tutorialCompleteWait();
+  if (step.wait === 'color' && type === 'SetColor') tutorialCompleteWait();
+  if (step.wait === 'tapBody' && type === 'tapBody') tutorialCompleteWait();
+}
+function tutorialCompleteWait() {
+  if (state.tutorialWait) state.tutorialWait = 'done';
+}
+function endTutorial() {
+  tut.active = false;
+  $('#tut').classList.remove('on');
+  state.settings.tutorialDone.push('all');
+  saveSettings();
+  toast('Tutorial done — go build something! 🚀');
+}
+
+/* -------------------------------- input ----------------------------------- */
+let touchState = { pointers: new Map(), moved: false, longPress: null, downAt: 0 };
+canvas.addEventListener('pointerdown', e => {
+  canvas.setPointerCapture?.(e.pointerId);
+  touchState.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  touchState.moved = false;
+  touchState.downAt = Date.now();
+  if (touchState.pointers.size === 1) {
+    clearTimeout(touchState.longPress);
+    touchState.longPress = setTimeout(() => {
+      if (!touchState.moved) {
+        haptic(15);
+        const hit = pickAt(e.clientX, e.clientY);
+        if (hit?.object?.userData?.bodyId) { state.selection = hit.object.userData.bodyId; renderBodies(); openPropsSheet(state.selection); }
+        else openMenu();
+      }
+    }, 520);
+  }
+});
+canvas.addEventListener('pointermove', e => {
+  const p = touchState.pointers.get(e.pointerId);
+  if (!p) return;
+  if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > 7) { touchState.moved = true; clearTimeout(touchState.longPress); }
+});
+canvas.addEventListener('pointerup', e => {
+  clearTimeout(touchState.longPress);
+  const p = touchState.pointers.get(e.pointerId);
+  touchState.pointers.delete(e.pointerId);
+  if (!p) return;
+  if (!touchState.moved && touchState.pointers.size === 0 && Date.now() - touchState.downAt < 600) {
+    if (!state.sketchMode && transform?.axis) return; // gizmo handled by TransformControls
+    handleTap(e.clientX, e.clientY);
+  }
+});
+canvas.addEventListener('pointercancel', e => {
+  clearTimeout(touchState.longPress);
+  touchState.pointers.delete(e.pointerId);
+});
+// desktop wheel zoom is OrbitControls; click select is pointerup above.
+
+/* keyboard */
+addEventListener('keydown', e => {
+  if (/input|textarea/i.test(document.activeElement?.tagName)) return;
+  const k = e.key.toLowerCase();
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+  if (mod && (k === 'y')) { e.preventDefault(); redo(); return; }
+  if (k === 'delete' || k === 'backspace') {
+    if (state.selection) {
+      const idx = state.project.features.findIndex(f => f.id === state.selection);
+      if (idx >= 0) { const feature = state.project.features[idx]; runCmd('RemoveFeature', { feature, index: idx }); }
+      state.selection = null; renderBodies();
+    }
+    return;
+  }
+  if (k === 'escape') { closeSheet(); exitSketch(false); state.tool = 'select'; state.pickStack = []; renderToolbar(); return; }
+  if (k === 'g') setTool('move');
+  if (k === 'r' && !mod) setTool('rotate');
+  if (k === 's' && !mod) setTool('scale');
+  if (k === '1') setView('front');
+  if (k === '2') setView('top');
+  if (k === '3') setView('right');
+  if (k === '4') setView('iso');
+  if (k === 'f') frameAll();
+  if (k === '?') openShortcuts();
+});
+function setView(kind) {
+  const d = 160;
+  const cam = usingOrtho ? orthoCamera : camera;
+  if (kind === 'front') cam.position.set(0, 0, d);
+  if (kind === 'top') cam.position.set(0, d, 0.001);
+  if (kind === 'right') cam.position.set(d, 0, 0);
+  if (kind === 'iso') cam.position.set(d * 0.7, d * 0.6, d * 0.7);
+  controls.target.set(0, 0, 0); controls.update();
+  scheduleSave();
+}
+function frameAll() {
+  if (!state.bodies.size) return;
+  const box = new THREE.Box3();
+  for (const b of state.bodies.values()) {
+    const g = worldGeometry(b); g.computeBoundingBox(); box.union(g.boundingBox);
+  }
+  const c = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3()).length() || 50;
+  const cam = usingOrtho ? orthoCamera : camera;
+  controls.target.copy(c);
+  const dir = cam.position.clone().sub(c).normalize();
+  cam.position.copy(c).add(dir.multiplyScalar(size * 1.6 + 20));
+  controls.update();
+}
+
+/* ------------------------------ ortho toggle ------------------------------ */
+function toggleOrtho(force) {
+  usingOrtho = typeof force === 'boolean' ? force : !usingOrtho;
+  const from = usingOrtho ? camera : orthoCamera;
+  const to = usingOrtho ? orthoCamera : camera;
+  to.position.copy(from.position);
+  setupControls();
+  controls.target.copy(transform?.object ? new THREE.Vector3() : new THREE.Vector3());
+  resize(); controls.update();
+}
+// double-tap compass to toggle ortho
+$('#compass').addEventListener('dblclick', () => toggleOrtho());
+let lastCompassTap = 0;
+$('#compass').addEventListener('pointerup', () => {
+  const now = Date.now(); if (now - lastCompassTap < 320) toggleOrtho(); lastCompassTap = now;
+});
+
+/* --------------------------------- menu buttons ---------------------------- */
+$('#btn-menu').onclick = openMenu;
+$('#btn-undo').onclick = undo;
+$('#btn-redo').onclick = redo;
+$('#btn-save').onclick = async () => { await flushSave(); toast(t('saved')); };
+
+/* --------------------------------- boot ----------------------------------- */
+async function boot() {
+  await openDB();
+  await loadSettings();
+  applyLang(); applyTheme();
+  initThree();
+  renderToolbar();
+  await showProjects();
+  window.addEventListener('resize', () => {
+    resize();
+    if (sheetOpen) closeSheet(); // avoid tangled sheets after rotation
+  });
+  document.addEventListener('gesturestart', e => e.preventDefault());
+}
+boot().catch(err => {
+  console.error(err);
+  document.body.innerHTML = `<div style="padding:24px;font:15px system-ui;color:#eee;background:#1e1f22;min-height:100vh">
+    <h2>PocketCAD failed to start</h2><p>${String(err)}</p>
+    <p>Serve this file over http(s), not file://.</p></div>`;
+});
+</script>
+</body>
+  </html>
