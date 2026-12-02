@@ -106,7 +106,7 @@ button:active{opacity:.65}
 .sheet{
   position:fixed;left:0;right:0;bottom:0;z-index:50;background:var(--panel);
   border-radius:18px 18px 0 0;box-shadow:var(--shadow);transform:translateY(105%);
-  transition:transform .22s cubic-bezier(.2,.8,.2,1);max-height:86vh;display:flex;flex-direction:column;
+  transition:transform .22s cubic-bezier(.2,.8,.2,1), bottom .12s linear;max-height:86vh;display:flex;flex-direction:column;
   padding-bottom:env(safe-area-inset-bottom);
 }
 .sheet.on{transform:translateY(0)}
@@ -805,9 +805,12 @@ function setupControls() {
   });
   if (transform) transform.camera = cam;
 }
+let lastVpW = 0, lastVpH = 0;
 function resize() {
   const vp = $('#viewport');
   const w = vp.clientWidth || 1, h = vp.clientHeight || 1;
+  if (w === lastVpW && h === lastVpH) return;   // keyboard animation / no-op resizes
+  lastVpW = w; lastVpH = h;
   renderer.setSize(w, h, false);
   camera.aspect = w / h; camera.updateProjectionMatrix();
   const aspect = w / h;
@@ -829,7 +832,6 @@ function applyThemeToScene() {
 }
 
 /* ------------------------------ rendering --------------------------------- */
-const matCache = new Map();
 function bodyMaterial(color, selected) {
   return new THREE.MeshStandardMaterial({
     color: new THREE.Color(color || '#8899aa'),
@@ -875,7 +877,6 @@ async function commitTransform() {
   const before = transform._start ? transform._start.toArray() : IDENT;
   transform.detach(); transform.visible = false;
   if (JSON.stringify(after) === JSON.stringify(before)) return;
-  // Reset visual and commit as a feature
   await runCmd('TransformBody', { bodyId: id, before, after });
 }
 
@@ -1207,6 +1208,7 @@ function openSheet(title, html, mount) {
   mount && mount(body);
 }
 function closeSheet() {
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   $('#sheet').classList.remove('on');
   $('#scrim').classList.remove('on');
   sheetOpen = false;
@@ -1221,7 +1223,11 @@ function askText(title, value = '') {
       <button class="primary" id="ask-ok">${t('common.ok')}</button>
       <button class="ghost" id="ask-cancel">${t('common.cancel')}</button>`, body => {
       const inp = body.querySelector('#ask-input');
-      setTimeout(() => inp.focus(), 50);
+      const focusInp = () => {
+        try { inp.focus({ preventScroll: true }); inp.setSelectionRange(inp.value.length, inp.value.length); } catch (e) {}
+      };
+      focusInp();
+      requestAnimationFrame(focusInp);
       body.querySelector('#ask-ok').onclick = () => { const v = inp.value.trim(); closeSheet(); res(v || null); };
       body.querySelector('#ask-cancel').onclick = () => { closeSheet(); res(null); };
     });
@@ -1260,7 +1266,12 @@ function openKeypad(title, value, cb) {
   $('#scrim').classList.add('on');
   haptic();
 }
-function closeKeypad() { $('#keypad').classList.remove('on'); if (!sheetOpen) $('#scrim').classList.remove('on'); keypadCb = null; }
+function closeKeypad() {
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  $('#keypad').classList.remove('on');
+  if (!sheetOpen) $('#scrim').classList.remove('on');
+  keypadCb = null;
+}
 $('#keypad-close').onclick = closeKeypad;
 
 /* ------------------------------ tool flows -------------------------------- */
@@ -1615,7 +1626,6 @@ function escapeXml(s) { return String(s).replace(/[<>&"]/g, c => ({ '<': '&lt;',
 function projectJSON() {
   const p = clone(state.project);
   p.version = 1;
-  // persist camera
   p.camera = { pos: (usingOrtho ? orthoCamera : camera).position.toArray(), target: controls.target.toArray(), ortho: usingOrtho };
   return JSON.stringify(p);
 }
@@ -1651,7 +1661,6 @@ function doExport(fmt, withHist) {
   else { blob = exportSTL(); ext = 'stl'; }
   const safe = (state.project.name || 'model').replace(/[^\w\-]+/g, '_');
   if (!withHist) { download(safe + '.' + ext, blob); return; }
-  // zip: model + history
   blob.arrayBuffer().then(buf => {
     const files = { [safe + '.' + ext]: new Uint8Array(buf), [safe + '.cadproj.json']: strToU8(projectJSON()) };
     const zip = zipSync(files);
@@ -1695,7 +1704,7 @@ async function importProjectJSON(text) {
   let p;
   try { p = JSON.parse(text); } catch (e) { toast('Bad project file.'); return; }
   p = migrate(p);
-  p.id = uid(); // avoid clobbering
+  p.id = uid();
   p.name = (p.name || 'Imported') + ' (import)';
   p.updatedAt = Date.now();
   await dbPut(p);
@@ -1805,6 +1814,7 @@ async function openProject(id) {
   state.sketchMode = false;
   $('#projects').classList.add('hidden');
   $('#app').classList.remove('hidden');
+  resize();                    // viewport now has a real size — sync renderer + cameras
   applyThemeToScene();
   await rebuild();
   if (p.camera) {
@@ -1859,9 +1869,7 @@ async function flushSave() {
   if (!state.project) return;
   const p = state.project;
   p.updatedAt = Date.now();
-  // Persist camera
   p.camera = { pos: (usingOrtho ? orthoCamera : camera).position.toArray(), target: controls.target.toArray(), ortho: usingOrtho };
-  // Cap persisted history at 200 (in-session stack stays deeper)
   if (p.history.undo.length > 200) {
     p.history.undo = p.history.undo.slice(-200);
     state.undoTrimmed = true;
@@ -1979,7 +1987,6 @@ async function beginTutorial(short) {
   state.settings.tutorialChosen = true;
   state.settings.tutorialMode = short ? 'short' : 'full';
   await saveSettings();
-  // tutorial practice project
   if (!state.project || state.project.name !== 'Tutorial Practice') {
     let tp = (await dbAll()).find(p => p.name === 'Tutorial Practice');
     if (!tp) { tp = newProject('Tutorial Practice'); await dbPut(tp); }
@@ -1994,7 +2001,6 @@ function renderTutorial() {
   if (!ch) { endTutorial(); return; }
   const step = ch.steps[tut.step];
   if (!step) {
-    // chapter done
     if (!state.settings.tutorialDone.includes(ch.id)) state.settings.tutorialDone.push(ch.id);
     state.settings.tutorialChapter = tut.chapter + 1;
     state.settings.tutorialStep = 0;
@@ -2032,7 +2038,6 @@ function tutorialAfterAction(type, data) {
   if (!tut.active) return;
   const ch = CHAPTERS[tut.chapter]; if (!ch) return;
   const step = ch.steps[tut.step]; if (!step || !step.wait) return;
-  const map = { primitive: 'primitive', sketchEntity: 'sketchEntity', AddFeature: type, tapBody: 'tapBody', dimension: 'dimension' };
   if (step.wait === 'primitive' && type === 'AddFeature' && data.feature?.type === 'primitive') tutorialCompleteWait();
   if (step.wait === 'sketchEntity' && type === 'sketchEntity') tutorialCompleteWait();
   if (step.wait === 'extrude' && type === 'AddFeature' && data.feature?.type === 'extrude') tutorialCompleteWait();
@@ -2081,7 +2086,7 @@ canvas.addEventListener('pointerup', e => {
   touchState.pointers.delete(e.pointerId);
   if (!p) return;
   if (!touchState.moved && touchState.pointers.size === 0 && Date.now() - touchState.downAt < 600) {
-    if (!state.sketchMode && transform?.axis) return; // gizmo handled by TransformControls
+    if (!state.sketchMode && transform?.axis) return;
     handleTap(e.clientX, e.clientY);
   }
 });
@@ -2089,7 +2094,6 @@ canvas.addEventListener('pointercancel', e => {
   clearTimeout(touchState.longPress);
   touchState.pointers.delete(e.pointerId);
 });
-// desktop wheel zoom is OrbitControls; click select is pointerup above.
 
 /* keyboard */
 addEventListener('keydown', e => {
@@ -2152,12 +2156,30 @@ function toggleOrtho(force) {
   controls.target.copy(transform?.object ? new THREE.Vector3() : new THREE.Vector3());
   resize(); controls.update();
 }
-// double-tap compass to toggle ortho
 $('#compass').addEventListener('dblclick', () => toggleOrtho());
 let lastCompassTap = 0;
 $('#compass').addEventListener('pointerup', () => {
   const now = Date.now(); if (now - lastCompassTap < 320) toggleOrtho(); lastCompassTap = now;
 });
+
+/* ----------------------------- keyboard inset ----------------------------- */
+/* Lift sheets/toasts above the on-screen keyboard (Android: layout viewport
+   doesn't resize; iOS/Samsung: visualViewport gives the real visible height). */
+function setupKeyboardInset() {
+  const apply = () => {
+    const vv = window.visualViewport;
+    const offset = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
+    $$('.sheet').forEach(s => { s.style.bottom = offset + 'px'; });
+    const toastEl = $('#toast');
+    if (toastEl) toastEl.style.bottom = offset ? (offset + 14) + 'px' : '';
+  };
+  if (window.visualViewport) {
+    visualViewport.addEventListener('resize', apply);
+    visualViewport.addEventListener('scroll', apply);
+  }
+  window.addEventListener('resize', apply);
+  apply();
+}
 
 /* --------------------------------- menu buttons ---------------------------- */
 $('#btn-menu').onclick = openMenu;
@@ -2172,11 +2194,9 @@ async function boot() {
   applyLang(); applyTheme();
   initThree();
   renderToolbar();
+  setupKeyboardInset();
   await showProjects();
-  window.addEventListener('resize', () => {
-    resize();
-    if (sheetOpen) closeSheet(); // avoid tangled sheets after rotation
-  });
+  window.addEventListener('resize', () => { resize(); });   // no more closeSheet on resize
   document.addEventListener('gesturestart', e => e.preventDefault());
 }
 boot().catch(err => {
@@ -2187,4 +2207,4 @@ boot().catch(err => {
 });
 </script>
 </body>
-  </html>
+</html>
